@@ -18,15 +18,55 @@ IMAGE_NAME=${IMAGE_NAME:-unifi-viewer-alpine-x86_64.img}
 ROOT_PASSWORD=${ROOT_PASSWORD:-unifi-viewer}
 
 need() {
-  command -v "$1" >/dev/null 2>&1 || {
-    echo "missing required tool: $1" >&2
-    exit 1
-  }
+  command -v "$1" >/dev/null 2>&1
 }
 
-for tool in curl tar sha256sum truncate sgdisk losetup partprobe mkfs.vfat mkfs.ext4 blkid rsync python3 xz grub-install grub-mkimage mmd mcopy; do
-  need "$tool"
+package_for() {
+  case "$1" in
+    curl) echo curl ;;
+    tar) echo tar ;;
+    sha256sum|truncate) echo coreutils ;;
+    sgdisk) echo gdisk ;;
+    losetup|partprobe|blkid|mount|umount) echo util-linux ;;
+    mkfs.vfat) echo dosfstools ;;
+    mkfs.ext4) echo e2fsprogs ;;
+    rsync) echo rsync ;;
+    python3) echo python3 ;;
+    xz) echo xz-utils ;;
+    grub-install) echo grub2-common ;;
+    grub-mkimage) echo grub-efi-amd64-bin ;;
+    mmd|mcopy) echo mtools ;;
+    *) echo "$1" ;;
+  esac
+}
+
+missing_tools=()
+for tool in curl tar sha256sum truncate sgdisk losetup partprobe mkfs.vfat mkfs.ext4 blkid rsync python3 xz grub-install grub-mkimage; do
+  if ! need "$tool"; then
+    missing_tools+=("$tool")
+  fi
 done
+
+# EFI files can be copied with a vfat mount. mtools is the fallback when the
+# kernel cannot mount FAT, which is common in restricted build environments.
+if ! grep -qw vfat /proc/filesystems && { ! need mmd || ! need mcopy; }; then
+  need mmd || missing_tools+=("mmd")
+  need mcopy || missing_tools+=("mcopy")
+fi
+
+if [ "${#missing_tools[@]}" -gt 0 ]; then
+  echo "missing required tools: ${missing_tools[*]}" >&2
+  packages=""
+  for tool in "${missing_tools[@]}"; do
+    pkg=$(package_for "$tool")
+    case " $packages " in
+      *" $pkg "*) ;;
+      *) packages="$packages $pkg" ;;
+    esac
+  done
+  echo "Install them with: sudo apt-get install -y${packages}" >&2
+  exit 1
+fi
 
 if [ "$(id -u)" -ne 0 ]; then
   exec sudo -E "$0" "$@"
@@ -39,6 +79,7 @@ LOOP=""
 
 cleanup() {
   set +e
+  if [ -n "${ESP_MNT:-}" ] && mountpoint -q "$ESP_MNT"; then umount "$ESP_MNT"; fi
   if mountpoint -q "$ROOTFS/dev"; then umount "$ROOTFS/dev"; fi
   if mountpoint -q "$ROOTFS/proc"; then umount "$ROOTFS/proc"; fi
   if mountpoint -q "$ROOTFS/sys"; then umount "$ROOTFS/sys"; fi
@@ -153,9 +194,8 @@ EOF
 
 grub-install --target=i386-pc --boot-directory="$ROOTFS/boot" --recheck "$LOOP"
 
-# This environment cannot mount vfat, so write the EFI bootloader with mtools.
-ESP_IMG="$WORKDIR/esp.cfg"
-cat > "$ESP_IMG" <<EOF
+ESP_CFG="$WORKDIR/esp.cfg"
+cat > "$ESP_CFG" <<EOF
 search --no-floppy --fs-uuid --set=root $ROOT_UUID
 set prefix=(\$root)/boot/grub
 configfile /boot/grub/grub.cfg
@@ -163,10 +203,25 @@ EOF
 grub-mkimage -O x86_64-efi -o "$WORKDIR/BOOTX64.EFI" -p /EFI/BOOT \
   part_gpt part_msdos fat ext2 normal boot linux configfile search search_fs_uuid \
   echo ls cat gzio
-export MTOOLS_SKIP_CHECK=1
-mmd -i "${LOOP}p2" ::/EFI ::/EFI/BOOT
-mcopy -i "${LOOP}p2" "$WORKDIR/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
-mcopy -i "${LOOP}p2" "$ESP_IMG" ::/EFI/BOOT/grub.cfg
+
+ESP_MNT="$WORKDIR/esp"
+mkdir -p "$ESP_MNT"
+if mount -t vfat "${LOOP}p2" "$ESP_MNT" 2>/dev/null; then
+  mkdir -p "$ESP_MNT/EFI/BOOT"
+  cp "$WORKDIR/BOOTX64.EFI" "$ESP_MNT/EFI/BOOT/BOOTX64.EFI"
+  cp "$ESP_CFG" "$ESP_MNT/EFI/BOOT/grub.cfg"
+  umount "$ESP_MNT"
+else
+  if ! need mmd || ! need mcopy; then
+    echo "cannot write EFI boot files: vfat mount failed and mtools is missing" >&2
+    echo "Install them with: sudo apt-get install -y mtools" >&2
+    exit 1
+  fi
+  export MTOOLS_SKIP_CHECK=1
+  mmd -i "${LOOP}p2" ::/EFI ::/EFI/BOOT
+  mcopy -i "${LOOP}p2" "$WORKDIR/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+  mcopy -i "${LOOP}p2" "$ESP_CFG" ::/EFI/BOOT/grub.cfg
+fi
 
 sync
 umount "$ROOTFS/dev"

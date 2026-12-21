@@ -38,6 +38,7 @@ The process must run on the same LAN as Protect, or on a host whose UDP 10001 an
 A tiny Alpine Linux image can boot a PC and start this viewer automatically. See [image/README.md](image/README.md).
 
 ```bash
+sudo apt-get install -y curl gdisk util-linux dosfstools e2fsprogs rsync xz-utils grub-pc-bin grub-efi-amd64-bin grub-common mtools
 ./image/build-usb-image.sh
 sudo dd if=image/out/unifi-viewer-alpine-x86_64.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```

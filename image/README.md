@@ -16,9 +16,11 @@ The image includes:
 On an x86_64 Linux host with root:
 
 ```bash
-sudo apt-get install -y parted gdisk dosfstools e2fsprogs rsync xz-utils
+sudo apt-get install -y curl gdisk util-linux dosfstools e2fsprogs rsync xz-utils grub-pc-bin grub-efi-amd64-bin grub-common mtools
 ./image/build-usb-image.sh
 ```
+
+`mtools` is required when the build host cannot mount a FAT EFI partition.
 
 Outputs:
 
