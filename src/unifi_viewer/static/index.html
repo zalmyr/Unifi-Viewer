@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UniFi Viewer</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; font-family: ui-sans-serif, system-ui, sans-serif; background: #0f1419; color: #e7ecf1; }
+    header { padding: 20px 24px; border-bottom: 1px solid #243040; display: flex; justify-content: space-between; gap: 16px; align-items: baseline; }
+    h1 { margin: 0; font-size: 20px; font-weight: 650; }
+    .meta { color: #9fb0c0; font-size: 13px; }
+    main { padding: 20px 24px 40px; }
+    .status { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .card { background: #17202a; border: 1px solid #243040; border-radius: 12px; padding: 14px 16px; }
+    .label { color: #8ea0b0; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+    .value { margin-top: 6px; font-size: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+    .tile { background: #121a22; border: 1px solid #243040; border-radius: 12px; overflow: hidden; }
+    .tile img, .placeholder { width: 100%; aspect-ratio: 16/9; object-fit: cover; background: #0b1015; display: block; }
+    .placeholder { display: grid; place-items: center; color: #7f91a3; }
+    .tile footer { padding: 10px 12px; display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+    .ok { color: #7dcea0; }
+    .warn { color: #f0c674; }
+    .bad { color: #e07a7a; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>UniFi Viewer</h1>
+      <div class="meta">Virtual UP Viewport</div>
+    </div>
+    <div class="meta" id="clock"></div>
+  </header>
+  <main>
+    <section class="status" id="status"></section>
+    <section class="grid" id="grid"></section>
+  </main>
+  <script>
+    const statusEl = document.getElementById("status");
+    const gridEl = document.getElementById("grid");
+    function tone(value) {
+      if (value === true || value === "live" || value === "adopted") return "ok";
+      if (value === "error") return "bad";
+      return "warn";
+    }
+    function card(label, value, cls) {
+      return `<div class="card"><div class="label">${label}</div><div class="value ${cls || ""}">${value}</div></div>`;
+    }
+    async function refresh() {
+      const res = await fetch("/api/status");
+      const data = await res.json();
+      document.getElementById("clock").textContent = data.mac;
+      statusEl.innerHTML = [
+        card("Adoption", data.adopted ? "adopted" : (data.hosts.length ? "adopting" : "unadopted"), tone(data.adopted ? "adopted" : "warn")),
+        card("Control", data.controlConnected ? "connected" : "disconnected", tone(data.controlConnected)),
+        card("Name", data.name || "UP Viewport"),
+        card("Address", data.advertiseIp),
+        card("Firmware", data.firmware),
+        card("Uptime", data.uptime + "s"),
+      ].join("");
+      if (!data.streams.length) {
+        gridEl.innerHTML = `<div class="card">No liveview cameras yet. Adopt this Viewport in UniFi Protect and assign a live view.</div>`;
+        return;
+      }
+      gridEl.innerHTML = data.streams.map(stream => {
+        const img = stream.hasSnapshot
+          ? `<img alt="${stream.name}" src="/snapshot/${encodeURIComponent(stream.cameraId)}.jpg?t=${Date.now()}">`
+          : `<div class="placeholder">${stream.status}</div>`;
+        return `<article class="tile">${img}<footer><span>${stream.name}</span><span class="${tone(stream.status)}">${stream.status} · ${stream.frames} frames</span></footer></article>`;
+      }).join("");
+    }
+    refresh();
+    setInterval(refresh, 1500);
+  </script>
+</body>
+</html>
