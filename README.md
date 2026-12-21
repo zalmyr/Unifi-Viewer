@@ -33,6 +33,15 @@ Ports Protect needs:
 
 The process must run on the same LAN as Protect, or on a host whose UDP 10001 and TCP 8080 Protect can reach. Discovery multicast is `233.89.188.1`.
 
+## Bootable USB (x86_64)
+
+A tiny Alpine Linux image can boot a PC and start this viewer automatically. See [image/README.md](image/README.md).
+
+```bash
+./image/build-usb-image.sh
+sudo dd if=image/out/unifi-viewer-alpine-x86_64.img of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
 ## Test
 
 ```bash

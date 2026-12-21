@@ -1,0 +1,46 @@
+# x86_64 bootable USB image
+
+This builds a tiny Alpine Linux disk image that boots on an x86_64 PC and starts UniFi Viewer automatically.
+
+The image includes:
+
+- Alpine Linux 3.25.1
+- Python 3.14, `aiohttp`, `cryptography`, `websockets`
+- `ffmpeg` for camera snapshots
+- BIOS and UEFI boot
+- DHCP on Ethernet
+- Persistent state in `/var/lib/unifi-viewer`
+
+## Build
+
+On an x86_64 Linux host with root:
+
+```bash
+sudo apt-get install -y parted gdisk dosfstools e2fsprogs rsync xz-utils
+./image/build-usb-image.sh
+```
+
+Outputs:
+
+- `image/out/unifi-viewer-alpine-x86_64.img`
+- `image/out/unifi-viewer-alpine-x86_64.img.xz`
+
+## Write to USB
+
+Replace `/dev/sdX` with the USB device, not a partition:
+
+```bash
+sudo dd if=image/out/unifi-viewer-alpine-x86_64.img of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+Boot the target PC from that stick. Prefer wired Ethernet. After DHCP, open `http://<usb-host-ip>:8090` and adopt the device in UniFi Protect.
+
+Console login is `root` / `unifi-viewer`. Change that password after first boot.
+
+## Boot test
+
+```bash
+./image/test-boot.sh
+```
+
+This starts the image in QEMU and checks `http://127.0.0.1:18090/api/status`.

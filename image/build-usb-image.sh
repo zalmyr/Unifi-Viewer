@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# Build a bootable x86_64 Alpine USB image for UniFi Viewer.
+set -euo pipefail
+
+ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+IMAGE_DIR="$ROOT_DIR/image"
+CACHE_DIR="$IMAGE_DIR/cache"
+OUT_DIR="$IMAGE_DIR/out"
+OVERLAY_DIR="$IMAGE_DIR/overlay"
+
+ALPINE_BRANCH=${ALPINE_BRANCH:-v3.25}
+ALPINE_VERSION=${ALPINE_VERSION:-3.25.1}
+ALPINE_MIRROR=${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}
+MINIROOTFS="alpine-minirootfs-${ALPINE_VERSION}-x86_64.tar.gz"
+MINIROOTFS_SHA256=${MINIROOTFS_SHA256:-b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53}
+IMAGE_SIZE_MB=${IMAGE_SIZE_MB:-2048}
+IMAGE_NAME=${IMAGE_NAME:-unifi-viewer-alpine-x86_64.img}
+ROOT_PASSWORD=${ROOT_PASSWORD:-unifi-viewer}
+
+need() {
+  command -v "$1" >/dev/null 2>&1 || {
+    echo "missing required tool: $1" >&2
+    exit 1
+  }
+}
+
+for tool in curl tar sha256sum truncate sgdisk losetup partprobe mkfs.vfat mkfs.ext4 blkid rsync python3 xz grub-install grub-mkimage mmd mcopy; do
+  need "$tool"
+done
+
+if [ "$(id -u)" -ne 0 ]; then
+  exec sudo -E "$0" "$@"
+fi
+
+mkdir -p "$CACHE_DIR" "$OUT_DIR"
+WORKDIR=$(mktemp -d /tmp/unifi-viewer-image.XXXXXX)
+ROOTFS="$WORKDIR/rootfs"
+LOOP=""
+
+cleanup() {
+  set +e
+  if mountpoint -q "$ROOTFS/dev"; then umount "$ROOTFS/dev"; fi
+  if mountpoint -q "$ROOTFS/proc"; then umount "$ROOTFS/proc"; fi
+  if mountpoint -q "$ROOTFS/sys"; then umount "$ROOTFS/sys"; fi
+  if mountpoint -q "$ROOTFS"; then umount "$ROOTFS"; fi
+  if [ -n "$LOOP" ]; then losetup -d "$LOOP"; fi
+  rm -rf "$WORKDIR"
+}
+trap cleanup EXIT
+
+MINIROOTFS_PATH="$CACHE_DIR/$MINIROOTFS"
+if [ ! -f "$MINIROOTFS_PATH" ]; then
+  curl -fL "$ALPINE_MIRROR/$ALPINE_BRANCH/releases/x86_64/$MINIROOTFS" -o "$MINIROOTFS_PATH"
+fi
+echo "$MINIROOTFS_SHA256  $MINIROOTFS_PATH" | sha256sum -c -
+
+IMG_PATH="$OUT_DIR/$IMAGE_NAME"
+rm -f "$IMG_PATH" "$IMG_PATH.xz"
+truncate -s "${IMAGE_SIZE_MB}M" "$IMG_PATH"
+
+sgdisk -og \
+  -n1:0:+1M -t1:ef02 -c1:bios \
+  -n2:0:+64M -t2:ef00 -c2:efi \
+  -n3:0:0 -t3:8300 -c3:root \
+  "$IMG_PATH" >/dev/null
+
+LOOP=$(losetup -fP --show "$IMG_PATH")
+partprobe "$LOOP" || true
+for _ in $(seq 1 20); do
+  if [ -b "${LOOP}p2" ] && [ -b "${LOOP}p3" ]; then
+    break
+  fi
+  sleep 0.2
+done
+if [ ! -b "${LOOP}p2" ] || [ ! -b "${LOOP}p3" ]; then
+  echo "partition devices did not appear for $LOOP" >&2
+  ls -l /dev/loop* >&2 || true
+  exit 1
+fi
+mkfs.vfat -F32 -n UVIEW_EFI "${LOOP}p2" >/dev/null
+mkfs.ext4 -F -L unifi-root "${LOOP}p3" >/dev/null
+
+mkdir -p "$ROOTFS"
+mount "${LOOP}p3" "$ROOTFS"
+
+tar -xzf "$MINIROOTFS_PATH" -C "$ROOTFS"
+cp /etc/resolv.conf "$ROOTFS/etc/resolv.conf"
+mount -t proc proc "$ROOTFS/proc"
+mount -t sysfs sys "$ROOTFS/sys"
+mount --bind /dev "$ROOTFS/dev"
+
+cat > "$ROOTFS/etc/apk/repositories" <<EOF
+$ALPINE_MIRROR/$ALPINE_BRANCH/main
+$ALPINE_MIRROR/$ALPINE_BRANCH/community
+EOF
+
+chroot "$ROOTFS" /sbin/apk update
+chroot "$ROOTFS" /sbin/apk add --no-cache \
+  alpine-base linux-lts linux-firmware-intel linux-firmware-amd-ucode \
+  linux-firmware-rtl_nic linux-firmware-realtek linux-firmware-rtlwifi \
+  linux-firmware-rtw88 linux-firmware-rtw89 linux-firmware-brcm \
+  linux-firmware-ath10k mkinitfs \
+  dhcpcd openrc busybox-openrc python3 py3-aiohttp py3-cryptography \
+  py3-websockets ffmpeg ca-certificates tzdata util-linux e2fsprogs
+
+mkdir -p "$ROOTFS/opt/unifi-viewer" "$ROOTFS/var/lib/unifi-viewer" "$ROOTFS/var/log"
+rsync -a --delete \
+  --exclude '__pycache__' \
+  --exclude '*.pyc' \
+  "$ROOT_DIR/src/" "$ROOTFS/opt/unifi-viewer/src/"
+rsync -a "$OVERLAY_DIR/" "$ROOTFS/"
+
+chmod 755 \
+  "$ROOTFS/usr/local/sbin/unifi-viewer-start" \
+  "$ROOTFS/etc/init.d/unifi-viewer" \
+  "$ROOTFS/etc/local.d/unifi-viewer-banner.start"
+
+ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p3")
+
+cat > "$ROOTFS/etc/fstab" <<EOF
+UUID=$ROOT_UUID / ext4 rw,relatime 0 1
+proc /proc proc defaults 0 0
+sysfs /sys sysfs defaults 0 0
+devtmpfs /dev devtmpfs defaults 0 0
+EOF
+
+echo "root:${ROOT_PASSWORD}" | chroot "$ROOTFS" chpasswd
+chroot "$ROOTFS" /bin/ln -sf /etc/init.d/dhcpcd /etc/runlevels/default/dhcpcd || true
+chroot "$ROOTFS" /sbin/mkinitfs -c /etc/mkinitfs/mkinitfs.conf "$(basename "$(echo "$ROOTFS"/lib/modules/*)")"
+test -f "$ROOTFS/boot/vmlinuz-lts"
+test -f "$ROOTFS/boot/initramfs-lts"
+
+if ! grep -q '^ttyS0:' "$ROOTFS/etc/inittab"; then
+  echo 'ttyS0::respawn:/sbin/getty -L ttyS0 115200 vt100' >> "$ROOTFS/etc/inittab"
+fi
+
+chroot "$ROOTFS" /sbin/rc-update add networking boot
+chroot "$ROOTFS" /sbin/rc-update add dhcpcd default
+chroot "$ROOTFS" /sbin/rc-update add local default
+chroot "$ROOTFS" /sbin/rc-update add unifi-viewer default
+
+mkdir -p "$ROOTFS/boot/grub"
+cat > "$ROOTFS/boot/grub/grub.cfg" <<EOF
+set timeout=3
+set default=0
+
+menuentry "UniFi Viewer" {
+  search --no-floppy --fs-uuid --set=root $ROOT_UUID
+  linux /boot/vmlinuz-lts root=UUID=$ROOT_UUID modules=sd-mod,usb-storage,ext4 rootfstype=ext4 console=tty0 console=ttyS0,115200
+  initrd /boot/initramfs-lts
+}
+EOF
+
+grub-install --target=i386-pc --boot-directory="$ROOTFS/boot" --recheck "$LOOP"
+
+# This environment cannot mount vfat, so write the EFI bootloader with mtools.
+ESP_IMG="$WORKDIR/esp.cfg"
+cat > "$ESP_IMG" <<EOF
+search --no-floppy --fs-uuid --set=root $ROOT_UUID
+set prefix=(\$root)/boot/grub
+configfile /boot/grub/grub.cfg
+EOF
+grub-mkimage -O x86_64-efi -o "$WORKDIR/BOOTX64.EFI" -p /EFI/BOOT \
+  part_gpt part_msdos fat ext2 normal boot linux configfile search search_fs_uuid \
+  echo ls cat gzio
+export MTOOLS_SKIP_CHECK=1
+mmd -i "${LOOP}p2" ::/EFI ::/EFI/BOOT
+mcopy -i "${LOOP}p2" "$WORKDIR/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+mcopy -i "${LOOP}p2" "$ESP_IMG" ::/EFI/BOOT/grub.cfg
+
+sync
+umount "$ROOTFS/dev"
+umount "$ROOTFS/proc"
+umount "$ROOTFS/sys"
+umount "$ROOTFS"
+losetup -d "$LOOP"
+LOOP=""
+
+xz -T0 -k -f "$IMG_PATH"
+if [ -n "${SUDO_USER:-}" ]; then
+  chown "$SUDO_USER":"$SUDO_USER" "$IMG_PATH" "$IMG_PATH.xz" "$OUT_DIR"
+fi
+chmod 644 "$IMG_PATH" "$IMG_PATH.xz"
+ls -lh "$IMG_PATH" "$IMG_PATH.xz"
+echo "Wrote $IMG_PATH"
+echo "Write it to a USB stick with: sudo dd if=$IMG_PATH of=/dev/sdX bs=4M status=progress conv=fsync"
+echo "Console login: root / $ROOT_PASSWORD"
