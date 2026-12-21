@@ -200,7 +200,14 @@ if ! grep -q '^ttyS0:' "$ROOTFS/etc/inittab"; then
   echo 'ttyS0::respawn:/sbin/getty -L ttyS0 115200 vt100' >> "$ROOTFS/etc/inittab"
 fi
 
-chroot "$ROOTFS" /sbin/rc-update add networking boot
+# minirootfs leaves the OpenRC runlevels empty. Without mdev and hwdrivers,
+# real Ethernet and Wi-Fi drivers never load, so the machine has only loopback.
+for svc in devfs dmesg mdev hwdrivers; do
+  chroot "$ROOTFS" /sbin/rc-update add "$svc" sysinit
+done
+for svc in modules hwclock sysctl hostname bootmisc syslog networking; do
+  chroot "$ROOTFS" /sbin/rc-update add "$svc" boot
+done
 chroot "$ROOTFS" /sbin/rc-update add dhcpcd default
 chroot "$ROOTFS" /sbin/rc-update add local default
 chroot "$ROOTFS" /sbin/rc-update add unifi-viewer default

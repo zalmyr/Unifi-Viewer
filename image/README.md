@@ -39,7 +39,9 @@ Replace `/dev/sdX` with the USB device, not a partition:
 sudo dd if=image/out/unifi-viewer-alpine-x86_64.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
-Boot the target PC from that stick. Prefer wired Ethernet. After DHCP, open `http://<usb-host-ip>:8090` and adopt the device in UniFi Protect.
+Boot the target PC from that stick. Prefer wired Ethernet. After DHCP, the console prints the viewer URL. Open that address and adopt the device in UniFi Protect.
+
+If `ip -4 addr` shows only `127.0.0.1`, the Ethernet driver did not load or DHCP did not assign an address. The image enables `mdev` and `hwdrivers` so those drivers load on boot.
 
 Console login is `root` / `unifi-viewer`. Change that password after first boot.
 
