@@ -24,6 +24,8 @@ sudo apt-get install -y curl gdisk util-linux dosfstools e2fsprogs rsync xz-util
 `grub-pc-bin` provides the BIOS modules under `/usr/lib/grub/i386-pc`.
 `grub-efi-amd64-bin` provides the UEFI modules under `/usr/lib/grub/x86_64-efi`.
 
+After GRUB installs, the script writes the EFI files and compresses the 2 GB image. That last step can take a minute with no further package output. The build is finished when it prints `Wrote .../unifi-viewer-alpine-x86_64.img`.
+
 Outputs:
 
 - `image/out/unifi-viewer-alpine-x86_64.img`

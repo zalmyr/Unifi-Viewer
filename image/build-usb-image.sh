@@ -229,6 +229,7 @@ grub-mkimage -O x86_64-efi -d "$GRUB_EFI_DIR" -o "$WORKDIR/BOOTX64.EFI" -p /EFI/
   part_gpt part_msdos fat ext2 normal boot linux configfile search search_fs_uuid \
   echo ls cat gzio
 
+echo "Writing EFI boot files"
 ESP_MNT="$WORKDIR/esp"
 mkdir -p "$ESP_MNT"
 if mount -t vfat "${LOOP}p2" "$ESP_MNT" 2>/dev/null; then
@@ -243,9 +244,21 @@ else
     exit 1
   fi
   export MTOOLS_SKIP_CHECK=1
-  mmd -i "${LOOP}p2" ::/EFI ::/EFI/BOOT
-  mcopy -i "${LOOP}p2" "$WORKDIR/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
-  mcopy -i "${LOOP}p2" "$ESP_CFG" ::/EFI/BOOT/grub.cfg
+  # mtools warns on loop devices even when the copy succeeds.
+  mtools_copy() {
+    local err
+    err=$(mktemp)
+    if ! "$@" 2>"$err"; then
+      cat "$err" >&2
+      rm -f "$err"
+      return 1
+    fi
+    grep -v 'Could not get geometry of device' "$err" >&2 || true
+    rm -f "$err"
+  }
+  mtools_copy mmd -i "${LOOP}p2" ::/EFI ::/EFI/BOOT
+  mtools_copy mcopy -i "${LOOP}p2" "$WORKDIR/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+  mtools_copy mcopy -i "${LOOP}p2" "$ESP_CFG" ::/EFI/BOOT/grub.cfg
 fi
 
 sync
@@ -256,6 +269,7 @@ umount "$ROOTFS"
 losetup -d "$LOOP"
 LOOP=""
 
+echo "Compressing image"
 xz -T0 -k -f "$IMG_PATH"
 if [ -n "${SUDO_USER:-}" ]; then
   chown "$SUDO_USER":"$SUDO_USER" "$IMG_PATH" "$IMG_PATH.xz" "$OUT_DIR"
