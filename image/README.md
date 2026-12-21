@@ -16,9 +16,15 @@ The image includes:
 On an x86_64 Linux host with root:
 
 ```bash
-sudo apt-get install -y parted gdisk dosfstools e2fsprogs rsync xz-utils
+sudo apt-get install -y curl gdisk util-linux dosfstools e2fsprogs rsync xz-utils grub-pc-bin grub-efi-amd64-bin grub-common mtools
 ./image/build-usb-image.sh
 ```
+
+`mtools` is required when the build host cannot mount a FAT EFI partition.
+`grub-pc-bin` provides the BIOS modules under `/usr/lib/grub/i386-pc`.
+`grub-efi-amd64-bin` provides the UEFI modules under `/usr/lib/grub/x86_64-efi`.
+
+After GRUB installs, the script writes the EFI files and compresses the 2 GB image. That last step can take a minute with no further package output. The build is finished when it prints `Wrote .../unifi-viewer-alpine-x86_64.img`.
 
 Outputs:
 
