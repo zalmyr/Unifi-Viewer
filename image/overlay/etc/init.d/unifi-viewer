@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+
+name="unifi-viewer"
+description="Virtual UniFi Protect Viewport"
+command="/usr/local/sbin/unifi-viewer-start"
+command_background=true
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/unifi-viewer.log"
+error_log="/var/log/unifi-viewer.log"
+
+depend() {
+	need net
+	after firewall
+}

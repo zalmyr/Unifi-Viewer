@@ -11,3 +11,5 @@ state/
 .coverage
 dist/
 build/
+image/out/
+image/cache/
