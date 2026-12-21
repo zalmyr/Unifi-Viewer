@@ -21,6 +21,8 @@ sudo apt-get install -y curl gdisk util-linux dosfstools e2fsprogs rsync xz-util
 ```
 
 `mtools` is required when the build host cannot mount a FAT EFI partition.
+`grub-pc-bin` provides the BIOS modules under `/usr/lib/grub/i386-pc`.
+`grub-efi-amd64-bin` provides the UEFI modules under `/usr/lib/grub/x86_64-efi`.
 
 Outputs:
 

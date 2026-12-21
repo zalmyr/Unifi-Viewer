@@ -35,9 +35,23 @@ package_for() {
     xz) echo xz-utils ;;
     grub-install) echo grub2-common ;;
     grub-mkimage) echo grub-efi-amd64-bin ;;
+    grub-i386-pc) echo grub-pc-bin ;;
+    grub-x86_64-efi) echo grub-efi-amd64-bin ;;
     mmd|mcopy) echo mtools ;;
     *) echo "$1" ;;
   esac
+}
+
+find_grub_dir() {
+  local platform=$1
+  local base
+  for base in /usr/lib/grub /usr/lib/grub2 /usr/share/grub; do
+    if [ -f "$base/$platform/modinfo.sh" ]; then
+      echo "$base/$platform"
+      return 0
+    fi
+  done
+  return 1
 }
 
 missing_tools=()
@@ -52,6 +66,17 @@ done
 if ! grep -qw vfat /proc/filesystems && { ! need mmd || ! need mcopy; }; then
   need mmd || missing_tools+=("mmd")
   need mcopy || missing_tools+=("mcopy")
+fi
+
+# grub-install can be present while the BIOS or EFI modules are not.
+# That fails late with: /usr/lib/grub/i386-pc/modinfo.sh doesn't exist.
+GRUB_PC_DIR=$(find_grub_dir i386-pc || true)
+GRUB_EFI_DIR=$(find_grub_dir x86_64-efi || true)
+if [ -z "$GRUB_PC_DIR" ]; then
+  missing_tools+=("grub-i386-pc")
+fi
+if [ -z "$GRUB_EFI_DIR" ]; then
+  missing_tools+=("grub-x86_64-efi")
 fi
 
 if [ "${#missing_tools[@]}" -gt 0 ]; then
@@ -192,7 +217,7 @@ menuentry "UniFi Viewer" {
 }
 EOF
 
-grub-install --target=i386-pc --boot-directory="$ROOTFS/boot" --recheck "$LOOP"
+grub-install --target=i386-pc --directory="$GRUB_PC_DIR" --boot-directory="$ROOTFS/boot" --recheck "$LOOP"
 
 ESP_CFG="$WORKDIR/esp.cfg"
 cat > "$ESP_CFG" <<EOF
@@ -200,7 +225,7 @@ search --no-floppy --fs-uuid --set=root $ROOT_UUID
 set prefix=(\$root)/boot/grub
 configfile /boot/grub/grub.cfg
 EOF
-grub-mkimage -O x86_64-efi -o "$WORKDIR/BOOTX64.EFI" -p /EFI/BOOT \
+grub-mkimage -O x86_64-efi -d "$GRUB_EFI_DIR" -o "$WORKDIR/BOOTX64.EFI" -p /EFI/BOOT \
   part_gpt part_msdos fat ext2 normal boot linux configfile search search_fs_uuid \
   echo ls cat gzio
 
