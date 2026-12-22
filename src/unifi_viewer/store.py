@@ -78,9 +78,17 @@ class Store:
     def save(self) -> None:
         with self._lock:
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.state, indent=2) + "\n", encoding="utf-8")
+            with open(tmp, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(self.state, indent=2) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
             os.chmod(tmp, 0o600)
             tmp.replace(self.path)
+            dir_fd = os.open(self.state_dir, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
 
     @property
     def mac(self) -> str:
@@ -112,7 +120,10 @@ class Store:
         self.save()
 
     def save_configure(self, body: dict[str, Any]) -> None:
-        self.configure_path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+        with open(self.configure_path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(body, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(self.configure_path, 0o600)
 
     def load_configure(self) -> dict[str, Any]:
