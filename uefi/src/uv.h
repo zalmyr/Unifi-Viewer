@@ -30,6 +30,7 @@ void epoch_set(uint64_t ms);
 void logf_(const char *f, ...);
 const char *log_line(int back);   /* 0 = newest */
 void reboot_in(int ms);
+void log_save(int now);                                                 /* \UVIEW\log.txt on the boot drive */
 void stage(const char *what);                                          /* shown on screen while starting */
 void factory_reset(void);
 EFI_FILE_HANDLE open_root(EFI_HANDLE dev);

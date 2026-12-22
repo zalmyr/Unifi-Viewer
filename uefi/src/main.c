@@ -44,6 +44,16 @@ int file_write(EFI_FILE_HANDLE root, const CHAR16 *p, const void *d, size_t n) {
     if (f->Flush(f) != EFI_SUCCESS) s = EFI_DEVICE_ERROR;
     f->Close(f); return s == EFI_SUCCESS && o == n;
 }
+/* The log on the stick shows where a PC got stuck even when nothing is on the screen. The start before this one is in log-old.txt. */
+void log_save(int now) {
+    static int saved; static uint64_t next; int n = ln;
+    if (n == saved || (!now && now_ms() < next)) return;
+    char *b = malloc(64 * 162); size_t k = 0; if (!b) return;
+    for (int i = MIN(n, 64) - 1; i >= 0; i--) k += snprintf(b + k, 162, "%s\r\n", log_line(i));
+    if (!saved) { char *o; size_t on; if (file_read(boot_root, UVDIR L"log.txt", &o, &on)) { file_write(boot_root, UVDIR L"log-old.txt", o, on); free(o); } }
+    file_write(boot_root, UVDIR L"log.txt", b, k); free(b);
+    saved = n; next = now_ms() + (now_ms() < 600000 ? 5000 : 300000);   /* rarely once it is running, to spare the stick */
+}
 void factory_reset(void) { logf_("Forgetting the adoption"); video_stop(); store_reset(); protect_kick(); }
 
 /* ---- screens ---- */
@@ -66,7 +76,7 @@ static void draw_status(void) {
     for (int i = 5; i >= 0; i--) gfx_text(u, SH - u - i * u, u * 2 / 3, 0x5d6776, log_line(i));   /* so a photo of the screen is enough to see what is wrong */
     gfx_flush(0, 0, SW, SH);
 }
-void stage(const char *what) { starting = what; if (what) draw_status(); }
+void stage(const char *what) { starting = what; if (what) { logf_("%s", what); log_save(1); draw_status(); } }
 static void draw_info(void) {
     int u = MAX(12, SH / 50), w = SW * 3 / 4, h = u * 18, x = (SW - w) / 2, y = (SH - h) / 2, t = y + u * 2; char b[200];
     gfx_rect(x, y, w, h, 0x1c2129);
@@ -88,7 +98,7 @@ static void run(void) {
         if (guard && n - start > 10000) { guard = 0; file_delete(boot_root, GUARD); }
 #define STEP(s, f) if (first) stage("Starting: " s); f();
         STEP("network", net_poll) STEP("Protect", protect_poll) STEP("settings page", web_poll) STEP("cameras", video_poll)
-        if (first) { first = 0; starting = 0; }
+        if (first) { first = 0; starting = 0; logf_("Started"); log_save(1); }
         if (n >= look) { look = n + 2000; if (gfx_check()) force = 1; }
         EFI_INPUT_KEY k;
         if (ST->ConIn && ST->ConIn->ReadKeyStroke(ST->ConIn, &k) == EFI_SUCCESS) {
@@ -100,7 +110,7 @@ static void run(void) {
         if (show) { if (force || n > tick) { tick = n + 1000; draw_info(); } }
         else if (mode) { if (force) { gfx_rect(0, 0, SW, SH, 0); gfx_flush(0, 0, SW, SH); } video_draw(force); }
         else if (force || n > tick) { tick = n + 1000; draw_status(); }
-        force = 0;
+        force = 0; log_save(0);
         BS->Stall(200);
     }
 }
@@ -130,7 +140,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
     char *rb; size_t rn; if (file_read(boot_root, UVDIR L"app\\rolledback.txt", &rb, &rn)) { free(rb); file_delete(boot_root, UVDIR L"app\\rolledback.txt"); logf_("The last update did not start; went back to the previous version"); }
     EFI_TIME t; if (RS->GetTime(&t, 0) == EFI_SUCCESS) { int y = t.Year, m = t.Month, d = t.Day; y -= m <= 2; long era = y / 400, yoe = y - era * 400, doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; epoch0 = ((int64_t)(era * 146097LL + doe - 719468) * 86400 + t.Hour * 3600 + t.Minute * 60 + t.Second) * 1000; }
 
+    logf_("Starting: screen"); log_save(1);
     gfx_init(); gfx_rect(0, 0, SW, SH, 0x14171c); { int y = SH / 2; line(&y, SH / 12, 0xffffff, "UniFi Viewer"); } gfx_flush(0, 0, SW, SH);
+    logf_("Starting: firmware drivers"); log_save(1);
     /* fast-boot firmware may not have started the network drivers */
     EFI_HANDLE *hs = 0; UINTN hn = 0; if (BS->LocateHandleBuffer(AllHandles, 0, 0, &hn, &hs) == EFI_SUCCESS) { for (UINTN i = 0; i < hn; i++) BS->ConnectController(hs[i], 0, 0, TRUE); BS->FreePool(hs); }
     gfx_check(); draw_status();                                         /* that may have replaced the display driver too */
@@ -142,7 +154,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
     stage("Starting: video"); int cores = 1; char *gt; size_t gn;
     if (file_read(boot_root, GUARD, &gt, &gn)) { if (!strcmp(gt, APP_VERSION)) cores = 0; free(gt); }
     if (cores) guard = file_write(boot_root, GUARD, APP_VERSION, strlen(APP_VERSION));
-    BS->SetWatchdogTimer(45, 0x10000, 0, 0);
+    BS->SetWatchdogTimer(120, 0x10000, 0, 0);
     video_init(cores);
     stage("Starting: saved cameras");
     if (S.adopted) { char *c; size_t n; if (store_load_configure(&c, &n)) { Json *j = json_parse(c, n); if (j) { video_configure(j); json_free(j); } free(c); } }

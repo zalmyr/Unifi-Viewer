@@ -128,7 +128,7 @@ void video_init(int cores) {
         if (mp->Info(mp, i, &inf) == EFI_SUCCESS && (inf.flags & 2) && (stacks[want] = malloc(STK))) ids[want++] = i;
     }
     ncpu_video = want;                                                  /* set before any of them starts */
-    int ok = 0;
+    int ok = 0; logf_("%d CPUs, starting %d for video", (int)n, want); log_save(1);
     for (int i = 0; i < want; i++) { EFI_EVENT e = 0; BS->CreateEvent(0, 0, 0, 0, &e); EFI_STATUS st = mp->StartOne(mp, ap_entry, ids[i], e, 0, (void *)(uintptr_t)i, 0); if (st == EFI_SUCCESS) { ok++; wdone[i] = 1; } else logf_("CPU %d would not start (%x)", (int)ids[i], (unsigned)st); }
     if (ok != want) { logf_("Not all CPU cores started; restarting"); if (ok) { reboot_in(3000); } ncpu_video = 0; return; }
     logf_("%d CPU core(s) for video", ncpu_video);
