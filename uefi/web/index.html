@@ -47,6 +47,7 @@ $('up').onclick=async()=>{const f=$('file').files[0];if(!f)return say('Choose vi
 $('look').onclick=async()=>{const j=await post('/api/drives');if(!j.drives)return;const d=$('drives');d.replaceChildren();
  for(const v of j.drives.filter(x=>!x.running)){const b=el('div');b.append(el('p',v.id+' ('+v.gb+' GB)'));
   if(v.alongside){const a=el('button','Add next to what is there');a.onclick=()=>post('/api/install',{drive:v.id});b.append(a)}
+  else if(v.room)b.append(el('p','No room next to what is there: '+v.room+' MB free on its boot partition, '+v.need+' MB needed.','dim'));
   const e=el('button','Erase and install','warn');e.onclick=()=>{const c=prompt('This erases everything on '+v.id+'. Type '+v.id+' to go ahead.');if(c!=null)post('/api/install',{drive:v.id,erase:true,confirm:c.trim()})};b.append(e);d.append(b)}
  if(!d.children.length)d.append(el('p','No other drive found.','dim'))};
 refresh();setInterval(refresh,4000);

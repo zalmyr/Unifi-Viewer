@@ -7,7 +7,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
-typedef struct { char dev[32], id[40], esp[32]; uint64_t bytes; uint32_t bs; int boot, removable, fd; } Drv;
+typedef struct { char dev[32], id[40], esp[32]; uint64_t bytes, room; uint32_t bs; int boot, removable, fd; } Drv;
 static Drv dv[16]; static int ndv;
 #define BSZ(d) (d)->bs
 #define LASTB(d) ((d)->bytes / (d)->bs - 1)
@@ -22,6 +22,10 @@ static EFI_FILE_HANDLE open_root(const char *part) {                    /* one a
 static void root_close(EFI_FILE_HANDLE r) { if (r && r != boot_root) { sync(); umount(r); } }
 static int has(EFI_FILE_HANDLE r, const CHAR16 *p) { char s[300]; size_t n = strlen(r); memcpy(s, r, n); for (; *p && n < 298; p++) s[n++] = *p == '\\' ? '/' : (char)*p; s[n] = 0; return !access(s, F_OK); }
 static int part_of(const char *part, const char *disk) { size_t n = strlen(disk); return !strncmp(part, disk, n) && part[n] && num(part, "partition") > 0; }
+static uint64_t file_size(EFI_FILE_HANDLE r, const char *p) { char s[300]; struct stat st; snprintf(s, sizeof s, "%s%s", r, p); return stat(s, &st) ? 0 : (uint64_t)st.st_size; }
+/* what an install could use there: the free space and what an earlier install of ours takes up now */
+static uint64_t room_in(EFI_FILE_HANDLE r) { return drive_room(r) + file_size(r, "/UVIEW/app/current.efi") + file_size(r, "/UVIEW/app/previous.efi"); }
+static uint64_t install_need(void) { return 2 * file_size(boot_root, "/UVIEW/app/current.efi") + (3u << 20); }      /* the next update has to fit beside this version */
 static void scan(void) {
     DIR *d = opendir("/sys/block"); struct dirent *e; ndv = 0; if (!d) return;
     while ((e = readdir(d)) && ndv < 16) {
@@ -35,14 +39,14 @@ static void scan(void) {
     closedir(d);
     for (int i = 0; i < ndv; i++) {                                     /* a boot partition that is already there */
         char p[64]; snprintf(p, sizeof p, "/sys/block/%s", dv[i].dev); if (!(d = opendir(p))) continue;
-        while (!dv[i].esp[0] && (e = readdir(d))) if (strlen(e->d_name) < 31 && part_of(e->d_name, dv[i].dev)) { if (!strcmp(e->d_name, boot_part)) { scpy(dv[i].esp, boot_part, 32); continue; } EFI_FILE_HANDLE r = open_root(e->d_name); if (r) { if (has(r, L"\\EFI")) scpy(dv[i].esp, e->d_name, 32); root_close(r); } }
+        while ((e = readdir(d))) if (strlen(e->d_name) < 31 && part_of(e->d_name, dv[i].dev)) { EFI_FILE_HANDLE r = open_root(e->d_name); if (r) { uint64_t m = has(r, L"\\EFI") ? room_in(r) : 0; if (m && m > dv[i].room) { scpy(dv[i].esp, e->d_name, 32); dv[i].room = m; } root_close(r); } }
         closedir(d);
     }
 }
 int install_is_internal(void) { return boot_disk[0] && num(boot_disk, "removable") == 0; }
 void install_list(Buf *b) {
     scan(); buf_str(b, "{\"drives\":[");
-    for (int i = 0; i < ndv; i++) { if (i) buf_str(b, ","); buf_fmt(b, "{\"id\":\"%s\",\"gb\":%.1f,\"running\":%s,\"alongside\":%s,\"removable\":%s}", dv[i].id, (double)dv[i].bytes / 1e9, dv[i].boot ? "true" : "false", dv[i].esp[0] ? "true" : "false", dv[i].removable ? "true" : "false"); }
+    for (int i = 0; i < ndv; i++) { if (i) buf_str(b, ","); buf_fmt(b, "{\"id\":\"%s\",\"gb\":%.1f,\"running\":%s,\"alongside\":%s,\"removable\":%s,\"room\":%d,\"need\":%d}", dv[i].id, (double)dv[i].bytes / 1e9, dv[i].boot ? "true" : "false", dv[i].esp[0] && dv[i].room >= install_need() ? "true" : "false", dv[i].removable ? "true" : "false", (int)(dv[i].room >> 20), (int)(install_need() >> 20)); }
     buf_str(b, "]}");
 }
 static int drive_open(Drv *d) { char p[48]; snprintf(p, sizeof p, "/dev/%s", d->dev); d->fd = open(p, O_RDWR | O_EXCL | O_CLOEXEC); if (d->fd < 0) logf_("%s could not be opened for writing (%d)", d->dev, errno); return d->fd >= 0; }

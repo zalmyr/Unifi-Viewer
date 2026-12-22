@@ -19,13 +19,25 @@ static int pe_ok(const char *d, size_t n) {
     for (size_t i = 0; i + l < n; i++) if (d[i] == 'U' && !memcmp(d + i, m, l)) return 1;
     return 0;
 }
+static int update_have = -1;                                             /* is there a previous version? -1: not looked yet */
 int update_apply(const char *d, size_t n, char *msg, size_t cap) {
-    char *cur, *chk; size_t cn, kn;
+    char *chk; size_t kn;
     if (!via_loader) { scpy(msg, "This copy was not started by the loader, so it can't update itself.", cap); return 0; }
     if (!pe_ok(d, n)) { scpy(msg, "That is not a UniFi Viewer update file (viewer.efi).", cap); return 0; }
+#ifdef UV_LINUX
+    if (drive_room(boot_root) < n + (1u << 20)) { file_delete(boot_root, APP L"previous.efi"); update_have = 0; }                 /* a small drive has room for two versions, not three */
+#endif
     if (!file_write(boot_root, APP L"new.efi", d, n)) { scpy(msg, "Could not write to the drive. Is it full?", cap); return 0; }
     int ok = file_read(boot_root, APP L"new.efi", &chk, &kn); if (ok) { ok = kn == n && !memcmp(chk, d, n); free(chk); }
-    if (!ok) { scpy(msg, "The file did not read back correctly. Nothing was changed.", cap); return 0; }
+    if (!ok) { file_delete(boot_root, APP L"new.efi"); scpy(msg, "The file did not read back correctly. Nothing was changed.", cap); return 0; }
+#ifdef UV_LINUX
+    /* only names change from here; if the power goes in between, the loader finds no current version and puts the previous one back */
+    ok = file_write(boot_root, APP L"trial.txt", "0", 1) && file_move(boot_root, APP L"current.efi", APP L"previous.efi");
+    if (ok && !file_move(boot_root, APP L"new.efi", APP L"current.efi")) { ok = 0; file_move(boot_root, APP L"previous.efi", APP L"current.efi"); }
+    if (!ok) { file_delete(boot_root, APP L"trial.txt"); file_delete(boot_root, APP L"new.efi"); }
+    scpy(msg, ok ? "Updated. Restarting now; adoption and settings are kept." : "Writing failed; kept the running version.", cap); return ok;
+#else
+    char *cur; size_t cn;
     if (!file_read(boot_root, APP L"current.efi", &cur, &cn)) { scpy(msg, "Could not read the running version.", cap); return 0; }
     ok = file_write(boot_root, APP L"previous.efi", cur, cn); 
     if (ok) ok = file_write(boot_root, APP L"trial.txt", "0", 1) && file_write(boot_root, APP L"current.efi", d, n);
@@ -33,15 +45,22 @@ int update_apply(const char *d, size_t n, char *msg, size_t cap) {
     free(cur); file_delete(boot_root, APP L"new.efi");
     scpy(msg, ok ? "Updated. Restarting now; adoption and settings are kept." : "Writing failed; kept the running version.", cap);
     return ok;
+#endif
 }
 int update_back(char *msg, size_t cap) {                                /* swaps with the version before; msg 0: only says whether there is one */
-    static int have = -1; char *c, *p; size_t cn, pn;
-    if (!msg) { if (have < 0) { have = via_loader && file_read(boot_root, APP L"previous.efi", &p, &pn); if (have) { have = pe_ok(p, pn); free(p); } } return have; }
+    char *c, *p; size_t cn, pn;
+    if (!msg) { if (update_have < 0) { update_have = via_loader && file_read(boot_root, APP L"previous.efi", &p, &pn); if (update_have) { update_have = pe_ok(p, pn); free(p); } } return update_have; }
     if (!via_loader || !file_read(boot_root, APP L"previous.efi", &p, &pn)) { scpy(msg, "There is no earlier version on this drive.", cap); return 0; }
     if (!pe_ok(p, pn) || !file_read(boot_root, APP L"current.efi", &c, &cn)) { free(p); scpy(msg, "The earlier version is damaged. Nothing was changed.", cap); return 0; }
+#ifdef UV_LINUX
+    int ok = file_move(boot_root, APP L"previous.efi", APP L"new.efi") && file_move(boot_root, APP L"current.efi", APP L"previous.efi") && file_move(boot_root, APP L"new.efi", APP L"current.efi");
+    if (ok) file_delete(boot_root, APP L"trial.txt");
+    free(c); free(p); scpy(msg, ok ? "Going back to the version before. Restarting now." : "Writing failed; kept the running version.", cap); return ok;
+#else
     int ok = file_write(boot_root, APP L"current.efi", p, pn);
     if (ok) { file_write(boot_root, APP L"previous.efi", c, cn); file_delete(boot_root, APP L"trial.txt"); } else file_write(boot_root, APP L"current.efi", c, cn);
     free(c); free(p); scpy(msg, ok ? "Going back to the version before. Restarting now." : "Writing failed; kept the running version.", cap); return ok;
+#endif
 }
 void update_confirm(void) { char *t; size_t n; if (file_read(boot_root, APP L"trial.txt", &t, &n)) { free(t); file_delete(boot_root, APP L"trial.txt"); logf_("This version is working; update confirmed"); } }
 
@@ -200,13 +219,21 @@ int install_run(const char *id, int erase, const char *confirm, char *msg, size_
     if (NOPART) { scpy(msg, erase ? "The firmware can't open the new partition." : "That drive has no boot partition to add to. Use erase instead.", cap); return 0; }
     EFI_FILE_HANDLE r = open_root(part);
     if (!r) { scpy(msg, "Could not open that drive.", cap); return 0; }
+#ifdef UV_LINUX
+    if (!erase && d->room < install_need()) { root_close(r); snprintf(msg, cap, "Its boot partition has %d MB free and %d MB are needed, so nothing was copied. Use erase, or keep the stick.", (int)(d->room >> 20), (int)(install_need() >> 20)); return 0; }
+    int had = has(r, LDR);
+    if (drive_room(r) < install_need() / 2) file_delete(r, APP L"previous.efi");
+#endif
     file_mkdir(r, L"\\EFI"); file_mkdir(r, L"\\EFI\\UVIEW"); file_mkdir(r, L"\\UVIEW"); file_mkdir(r, L"\\UVIEW\\app");
     const CHAR16 *ls = has(boot_root, LDR) ? LDR : DEFBOOT;
     int ok = copy(r, ls, LDR) && copy(r, APP L"current.efi", APP L"current.efi");
     if (ok && !has(r, DEFBOOT)) { file_mkdir(r, L"\\EFI\\BOOT"); copy(r, ls, DEFBOOT); }     /* never replaces another system's */
     if (ok) { file_delete(r, APP L"trial.txt"); store_copy_to(r); gpu_copy_to(r); }
+#ifdef UV_LINUX
+    else if (!had) { file_delete(r, LDR); file_delete(r, APP L"current.efi"); }
+#endif
     root_close(r);
-    if (!ok) { scpy(msg, "Copying failed. Is that partition full?", cap); return 0; }
+    if (!ok) { scpy(msg, "Copying failed. The log says why.", cap); return 0; }
 #ifdef UV_LINUX
     int be = boot_entry(d, part);
 #else

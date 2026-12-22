@@ -12,6 +12,8 @@ void plat_wake(void);                                                   /* from 
 int plat_epoll(void);
 void plat_restart(void);                                                /* starts only the viewer again */
 void plat_basic_video(void);                                            /* restarts the PC without graphics drivers, if there were any */
+int file_move(EFI_FILE_HANDLE root, const CHAR16 *from, const CHAR16 *to);
+uint64_t drive_room(EFI_FILE_HANDLE root);                              /* free bytes */
 size_t heap_used(void);
 void plat_run(const char *const argv[], int wait);
 extern char boot_disk[32], boot_part[32];                               /* sdb, sdb1 */

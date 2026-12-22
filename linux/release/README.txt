@@ -38,6 +38,8 @@ HYPER-V (unifi-viewer.vhdx)
 
 INTERNAL DRIVE
   Settings page, Install on this PC. After that the stick can come out.
+  Next to Windows it needs 70 MB free on the drive's boot partition, often more than there is: Windows usually makes it only 100 MB.
+  Erase and install removes Windows and everything else on that drive.
 
 IF SOMETHING IS WRONG
   A new version that doesn't start is replaced by the one before it, after a few restarts.

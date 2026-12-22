@@ -14,6 +14,7 @@
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -58,12 +59,14 @@ void file_delete(EFI_FILE_HANDLE root, const CHAR16 *path) { char p[400]; if (ro
 void file_mkdir(EFI_FILE_HANDLE root, const CHAR16 *path) { char p[400]; if (root && upath(p, root, path) && !mkdir(p, 0755)) dirsync(p); }
 int file_write(EFI_FILE_HANDLE root, const CHAR16 *path, const void *d, size_t n) {      /* whole or not at all, also when the power goes */
     char p[400], t[410]; if (!root || !upath(p, root, path)) return 0; snprintf(t, sizeof t, "%s.tmp", p);
-    int fd = open(t, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644); if (fd < 0) return 0;
+    int fd = open(t, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644), e = 0; if (fd < 0) { logf_("%s: could not write (%s)", p, strerror(errno)); return 0; }
     size_t o = 0; ssize_t k; while (o < n && (k = write(fd, (const char *)d + o, MIN(n - o, 1u << 20))) > 0) { o += (size_t)k; plat_dog(); }
-    int ok = o == n && !fsync(fd); if (ok) ok = !rename(t, p);
+    if (o < n) e = k < 0 ? errno : ENOSPC; int ok = o == n && !fsync(fd); if (ok) ok = !rename(t, p);
     if (ok) ok = !fsync(fd);                                            /* FAT gives the new name a size of 0 until the file is flushed once more */
-    if (close(fd)) ok = 0; if (o < n) unlink(t); dirsync(p); return ok;
+    if (!ok && !e) e = errno; if (close(fd)) ok = 0; if (!ok) { unlink(t); logf_("%s: could not write (%s)", p, strerror(e ? e : EIO)); } dirsync(p); return ok;
 }
+int file_move(EFI_FILE_HANDLE root, const CHAR16 *from, const CHAR16 *to) { char a[400], b[400]; if (!root || !upath(a, root, from) || !upath(b, root, to) || rename(a, b)) return 0; dirsync(b); return 1; }
+uint64_t drive_room(EFI_FILE_HANDLE root) { struct statvfs v; return root && !statvfs(root, &v) ? (uint64_t)v.f_bavail * v.f_frsize : 0; }
 
 /* ---- the drive we started from ---- */
 static uint32_t crc(const uint8_t *p, size_t n) { uint32_t c = ~0u; while (n--) { c ^= *p++; for (int i = 0; i < 8; i++) c = c >> 1 ^ (0xEDB88320u & -(c & 1)); } return ~c; }
