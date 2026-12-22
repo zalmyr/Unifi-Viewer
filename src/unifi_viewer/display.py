@@ -23,6 +23,8 @@ LOG = logging.getLogger(__name__)
 
 FBIOGET_VSCREENINFO = 0x4600
 FBIOGET_FSCREENINFO = 0x4602
+FBIOBLANK = 0x4611
+FB_BLANK_UNBLANK = 0
 KDSETMODE = 0x4B3A
 KD_TEXT = 0x00
 KD_GRAPHICS = 0x01
@@ -262,6 +264,9 @@ class Framebuffer:
         self._fd = os.open(self.device, os.O_RDWR)
         self.info = self._forced_info or self._read_info()
         self._enter_graphics()
+        # KD_GRAPHICS blanks the console. The picture stays black until the
+        # framebuffer is unblanked, even after pixels are written.
+        self.unblank()
 
     def close(self) -> None:
         if self._tty_fd is not None:
@@ -291,6 +296,23 @@ class Framebuffer:
         written = os.write(self._fd, payload)
         if written != len(payload):
             raise RuntimeError("short framebuffer write")
+        self.unblank()
+
+    def unblank(self) -> bool:
+        if self._fd is None:
+            raise RuntimeError("framebuffer is not open")
+        try:
+            fcntl.ioctl(self._fd, FBIOBLANK, FB_BLANK_UNBLANK)
+            return True
+        except OSError:
+            pass
+        blank = Path("/sys/class/graphics") / Path(self.device).name / "blank"
+        try:
+            blank.write_text("0\n", encoding="utf-8")
+            return True
+        except OSError:
+            LOG.warning("Could not unblank %s", self.device)
+            return False
 
     def _read_info(self) -> FramebufferInfo:
         if self._fd is None:
@@ -435,6 +457,8 @@ class HdmiDisplay:
         self._draw()
         self._task = asyncio.create_task(self._run(), name="hdmi-display")
         announce(f"HDMI display active on {self.device}")
+        if self._fb is not None and self._fb.unblank():
+            announce(f"HDMI display unblanked on {self.device}")
 
     async def stop(self) -> None:
         if self._task is not None:
@@ -475,6 +499,7 @@ class HdmiDisplay:
 
 
 def show_message(message: str, device: str = "/dev/fb0") -> bool:
+    device = preferred_framebuffer() or device
     if not framebuffer_available(device):
         return False
     fb = Framebuffer(device)

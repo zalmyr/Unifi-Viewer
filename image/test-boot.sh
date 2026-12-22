@@ -108,6 +108,11 @@ if ! grep -q "HDMI display active" "$LOG_PATH"; then
   tail -n 120 "$LOG_PATH" >&2 || true
   exit 1
 fi
+if ! grep -q "HDMI display unblanked" "$LOG_PATH"; then
+  echo "HDMI display stayed blanked" >&2
+  tail -n 120 "$LOG_PATH" >&2 || true
+  exit 1
+fi
 
 python3 - "$MONITOR_PORT" "$SHOT_PATH" <<'PY'
 import socket
