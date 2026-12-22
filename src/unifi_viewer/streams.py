@@ -73,8 +73,11 @@ def cameras_from_configure(configure: dict[str, Any]) -> list[dict[str, Any]]:
     by_id: dict[str, dict[str, Any]] = {}
     if isinstance(cameras, list):
         for camera in cameras:
-            if isinstance(camera, dict) and camera.get("id"):
-                by_id[str(camera["id"])] = camera
+            if not isinstance(camera, dict):
+                continue
+            camera_id = camera.get("id") or camera.get("_id")
+            if camera_id:
+                by_id[str(camera_id)] = camera
     liveview = configure.get("liveview") if isinstance(configure.get("liveview"), dict) else {}
     slots = liveview.get("slots") if isinstance(liveview.get("slots"), list) else []
     ordered: list[dict[str, Any]] = []
@@ -131,19 +134,20 @@ class StreamManager:
 
     async def apply_configure(self, configure: dict[str, Any]) -> None:
         wanted = cameras_from_configure(configure)
-        wanted_ids = {str(camera.get("id")) for camera in wanted}
+        wanted_ids = {str(camera.get("id") or camera.get("_id")) for camera in wanted}
+        LOG.info("Configure selected %d camera(s) for the display", len(wanted))
         for camera_id in list(self._tasks):
             if camera_id not in wanted_ids:
                 self._tasks[camera_id].cancel()
                 self._tasks.pop(camera_id, None)
                 self.streams.pop(camera_id, None)
         for camera in wanted:
-            camera_id = str(camera.get("id"))
+            camera_id = str(camera.get("id") or camera.get("_id"))
             state = StreamState(
                 camera_id=camera_id,
                 name=str(camera.get("name") or camera_id),
                 channel=pick_channel(camera),
-                codec=str(camera.get("videoCodec") or "h264"),
+                codec=str(camera.get("videoCodec") or camera.get("codec") or "h264"),
             )
             self.streams[camera_id] = state
             existing = self._tasks.get(camera_id)
@@ -162,9 +166,9 @@ class StreamManager:
         url = alias_body.get("url")
         if isinstance(url, str) and url:
             return url
-        alias = alias_body.get("alias")
+        alias = alias_body.get("alias") or alias_body.get("streamAlias")
         if not isinstance(alias, str) or not alias:
-            raise RuntimeError("getStreamAlias returned neither url nor alias")
+            raise RuntimeError(f"getStreamAlias returned neither url nor alias: {alias_body}")
         hosts = self.store.state.get("hosts") or []
         if not hosts:
             raise RuntimeError("no adoption host for stream URL")
@@ -227,30 +231,49 @@ class StreamManager:
         data = bytes(buffer)
         while offset < len(data):
             if data[offset] != 0xA0:
-                # Not a UBV record boundary we understand yet; keep a short tail.
-                break
+                marker = data.find(b"\xa0", offset + 1)
+                if marker < 0:
+                    break
+                offset = marker
+                continue
             try:
                 record, next_offset = parse_record(data, offset)
-            except UbvError:
-                break
+            except UbvError as exc:
+                if "truncated" in str(exc):
+                    break
+                offset += 1
+                continue
             offset = next_offset
             if record.track in {TRACK_H264, TRACK_HEVC}:
                 state.frames += 1
+                if record.track == TRACK_HEVC:
+                    state.codec = "h265"
                 annexb = length_prefixed_to_annexb(record.payload)
                 state.annexb += annexb
-                if record.keyframe and len(state.annexb) > 0:
+                if (record.keyframe or _annexb_has_keyframe(annexb, state.codec)) and state.annexb:
                     snapshot = await self._snapshot(state)
                     if snapshot:
                         state.snapshot = snapshot
+                        state.last_error = ""
                         state.annexb.clear()
                     elif len(state.annexb) > 2_000_000:
+                        state.last_error = "video arrived, but no frame could be decoded"
                         state.annexb.clear()
         return bytearray(data[offset:])
 
     async def _snapshot(self, state: StreamState) -> bytes:
         if not self._ffmpeg or not state.annexb:
+            if not self._ffmpeg:
+                state.last_error = "ffmpeg is not installed"
             return b""
-        fmt = "hevc" if state.codec == "h265" or "265" in state.codec else "h264"
+        preferred = "hevc" if state.codec == "h265" or "265" in state.codec else "h264"
+        for fmt in (preferred, "hevc" if preferred == "h264" else "h264"):
+            image = await self._decode_frame(fmt, bytes(state.annexb))
+            if image:
+                return image
+        return b""
+
+    async def _decode_frame(self, fmt: str, annexb: bytes) -> bytes:
         proc = await asyncio.create_subprocess_exec(
             self._ffmpeg,
             "-loglevel",
@@ -271,7 +294,7 @@ class StreamManager:
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            stdout, _ = await asyncio.wait_for(proc.communicate(bytes(state.annexb)), timeout=4)
+            stdout, _ = await asyncio.wait_for(proc.communicate(annexb), timeout=4)
         except TimeoutError:
             proc.kill()
             await proc.wait()
@@ -279,3 +302,26 @@ class StreamManager:
         if proc.returncode == 0 and stdout.startswith(b"\xff\xd8"):
             return stdout
         return b""
+
+
+def _annexb_has_keyframe(annexb: bytes, codec: str) -> bool:
+    hevc = codec == "h265" or "265" in codec
+    offset = 0
+    while offset + 4 < len(annexb):
+        if annexb[offset : offset + 4] == b"\x00\x00\x00\x01":
+            nal = offset + 4
+        elif annexb[offset : offset + 3] == b"\x00\x00\x01":
+            nal = offset + 3
+        else:
+            offset += 1
+            continue
+        if nal >= len(annexb):
+            break
+        if hevc:
+            nal_type = (annexb[nal] >> 1) & 0x3F
+            if nal_type in {19, 20, 21}:
+                return True
+        elif (annexb[nal] & 0x1F) == 5:
+            return True
+        offset = nal + 1
+    return False

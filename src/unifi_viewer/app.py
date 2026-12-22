@@ -122,6 +122,18 @@ class ViewportApp:
         self.control.kick()
 
     async def _on_configure(self, body: dict[str, Any]) -> None:
+        from .streams import cameras_from_configure
+
+        if not cameras_from_configure(body):
+            try:
+                status = await self.control.request("getAllCameraStatus", {})
+            except Exception as exc:
+                LOG.warning("getAllCameraStatus failed: %s", exc)
+            else:
+                cameras = status.get("cameras") if isinstance(status, dict) else None
+                if isinstance(cameras, list) and cameras:
+                    body = dict(body)
+                    body["cameras"] = cameras
         await self.streams.apply_configure(body)
 
     async def _on_reset(self) -> None:

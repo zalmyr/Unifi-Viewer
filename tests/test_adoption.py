@@ -63,12 +63,13 @@ async def test_discovery_adopt_configure_and_stream(tmp_path: Path):
         deadline = asyncio.get_running_loop().time() + 6
         while asyncio.get_running_loop().time() < deadline:
             state = app.streams.streams.get(protect.camera_id)
-            if state and state.frames >= 1:
+            if state and state.snapshot.startswith(b"\xff\xd8"):
                 break
             await asyncio.sleep(0.1)
         state = app.streams.streams.get(protect.camera_id)
         assert state is not None
         assert state.frames >= 1
+        assert state.snapshot.startswith(b"\xff\xd8")
         assert protect.alias_requests
         assert protect.alias_requests[0]["type"] == "ubv"
 
