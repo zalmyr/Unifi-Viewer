@@ -1,14 +1,6 @@
 #!/bin/sh
-export PYTHONPATH=/opt/unifi-viewer/src
 echo
-echo "Network interfaces:"
-ip -4 addr || true
-ip=$(python3 -c 'from unifi_viewer.net import detect_advertise_ip; print(detect_advertise_ip())' 2>/dev/null || true)
-if [ -n "$ip" ] && [ "$ip" != "127.0.0.1" ]; then
-  echo "Viewer page: http://${ip}:8090"
-else
-  echo "No LAN IPv4 address yet. Check the Ethernet cable and DHCP."
-  echo "Viewer page: http://<this-host>:8090"
-fi
+echo "The Viewport display is on the HDMI monitor."
 echo "Adopt this device in UniFi Protect under UniFi Devices."
+echo "Press Alt+F2 for a login shell."
 echo

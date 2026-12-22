@@ -11,6 +11,7 @@ from .control import ControlClient
 from .discovery import DiscoveryService, build_response
 from .identity import ensure_certificate
 from .management import ManagementServer
+from .display import HdmiDisplay
 from .store import Store
 from .streams import StreamManager
 from .viewer import ViewerServer
@@ -29,6 +30,7 @@ class Settings:
     viewer_host: str = "0.0.0.0"
     viewer_port: int = 8090
     discovery_multicast: bool = True
+    display: str = "none"
 
 
 class ViewportApp:
@@ -73,6 +75,12 @@ class ViewportApp:
             advertise_ip=settings.advertise_ip,
             control_connected=lambda: self.control.connected,
         )
+        self.display = HdmiDisplay(
+            self.store,
+            self.streams,
+            advertise_ip=settings.advertise_ip,
+            control_connected=lambda: self.control.connected,
+        ) if settings.display == "hdmi" else None
 
     def _discovery_packet(self) -> bytes:
         return build_response(
@@ -88,6 +96,8 @@ class ViewportApp:
         await self.discovery.start()
         await self.management.start()
         await self.viewer.start()
+        if self.display is not None:
+            await self.display.start()
         await self.control.start()
         configure = self.store.load_configure()
         if self.store.adopted and configure:
@@ -102,6 +112,8 @@ class ViewportApp:
     async def stop(self) -> None:
         await self.streams.stop()
         await self.control.stop()
+        if self.display is not None:
+            await self.display.stop()
         await self.viewer.stop()
         await self.management.stop()
         await self.discovery.stop()

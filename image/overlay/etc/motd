@@ -1,2 +1,3 @@
 UniFi Viewer virtual Viewport
-Open http://<this-host>:8090 after boot.
+The live view is on the HDMI monitor.
+Press Alt+F2 for a login shell.

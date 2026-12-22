@@ -10,7 +10,7 @@ The wire protocol is documented in [PLAN.md](PLAN.md).
 2. Serves HTTPS adoption and management on port 8080 (`ubnt`/`ubnt` or `ui`/`ui` until Protect rotates the password).
 3. Dials Protect on WSS 7442 with UCP4 framing. Adoption completes when Protect sends `configure`.
 4. Requests a UBV stream alias for each live-view camera and pulls the stream over WebSocket (default port 7446).
-5. Serves a local viewer page with adoption status and camera tiles.
+5. Draws the adoption status and camera tiles on the HDMI display. A local status API remains on port 8090.
 
 ## Run
 
@@ -20,7 +20,7 @@ python3 -m pip install -e .
 python3 -m unifi_viewer --advertise-ip <this-host-lan-ip> --state-dir ./state
 ```
 
-Then open `http://<this-host>:8090` and adopt the device in UniFi Protect under UniFi Devices.
+On the USB image, the live view is drawn on the HDMI monitor. Adopt the device in UniFi Protect under UniFi Devices.
 
 Ports Protect needs:
 
@@ -42,6 +42,8 @@ sudo apt-get install -y curl gdisk util-linux dosfstools e2fsprogs rsync xz-util
 ./image/build-usb-image.sh
 sudo dd if=image/out/unifi-viewer-alpine-x86_64.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
+
+For Hyper-V, build a VHDX with `./image/build-usb-image.sh --vhdx` and attach that disk to a Generation 2 VM with Secure Boot off.
 
 ## Test
 

@@ -7,6 +7,7 @@ The image includes:
 - Alpine Linux 3.25.1
 - Python 3.14, `aiohttp`, `cryptography`, `websockets`
 - `ffmpeg` for camera snapshots
+- HDMI output of the Viewport status and camera tiles
 - BIOS and UEFI boot
 - DHCP on Ethernet
 - Persistent state in `/var/lib/unifi-viewer`
@@ -20,6 +21,13 @@ sudo apt-get install -y curl gdisk util-linux dosfstools e2fsprogs rsync xz-util
 ./image/build-usb-image.sh
 ```
 
+To also write a Hyper-V disk:
+
+```bash
+sudo apt-get install -y qemu-utils
+./image/build-usb-image.sh --vhdx
+```
+
 `mtools` is required when the build host cannot mount a FAT EFI partition.
 `grub-pc-bin` provides the BIOS modules under `/usr/lib/grub/i386-pc`.
 `grub-efi-amd64-bin` provides the UEFI modules under `/usr/lib/grub/x86_64-efi`.
@@ -30,6 +38,7 @@ Outputs:
 
 - `image/out/unifi-viewer-alpine-x86_64.img`
 - `image/out/unifi-viewer-alpine-x86_64.img.xz`
+- `image/out/unifi-viewer-alpine-x86_64.vhdx` when built with `--vhdx`
 
 ## Write to USB
 
@@ -39,11 +48,15 @@ Replace `/dev/sdX` with the USB device, not a partition:
 sudo dd if=image/out/unifi-viewer-alpine-x86_64.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
-Boot the target PC from that stick. Prefer wired Ethernet. After DHCP, the console prints the viewer URL. Open that address and adopt the device in UniFi Protect.
+Boot the target PC from that stick and connect the monitor with HDMI. Prefer wired Ethernet. The monitor shows the Viewport status, then the camera tiles after you adopt the device in UniFi Protect and assign a live view. Press Alt+F2 for a login shell.
 
 If `ip -4 addr` shows only `127.0.0.1`, the Ethernet driver did not load or DHCP did not assign an address. The image enables `mdev` and `hwdrivers` so those drivers load on boot.
 
-Console login is `root` / `unifi-viewer`. Change that password after first boot.
+Press Alt+F2 for a login shell. The password is `root` / `unifi-viewer`. Change that password after first boot.
+
+## Hyper-V
+
+Build with `--vhdx`, then create a Generation 2 VM and attach `image/out/unifi-viewer-alpine-x86_64.vhdx` as the boot disk. Turn Secure Boot off. The VM console shows the same Viewport display as HDMI. A Generation 1 VM also boots this disk.
 
 ## Boot test
 
@@ -51,4 +64,4 @@ Console login is `root` / `unifi-viewer`. Change that password after first boot.
 ./image/test-boot.sh
 ```
 
-This starts the image in QEMU and checks `http://127.0.0.1:18090/api/status`.
+This starts the image in QEMU and checks that the HDMI display starts and the status API answers.
