@@ -155,7 +155,7 @@ int install_run(const char *id, int erase, const char *confirm, char *msg, size_
     const CHAR16 *ls = has(boot_root, LDR) ? LDR : DEFBOOT;
     int ok = copy(r, ls, LDR) && copy(r, APP L"current.efi", APP L"current.efi");
     if (ok && !has(r, DEFBOOT)) { file_mkdir(r, L"\\EFI\\BOOT"); copy(r, ls, DEFBOOT); }     /* never replaces another system's */
-    if (ok) { file_delete(r, APP L"trial.txt"); store_copy_to(r); }
+    if (ok) { file_delete(r, APP L"trial.txt"); store_copy_to(r); gpu_copy_to(r); }
     r->Close(r);
     if (!ok) { scpy(msg, "Copying failed. Is that partition full?", cap); return 0; }
     int be = boot_entry(part);

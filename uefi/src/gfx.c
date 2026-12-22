@@ -50,7 +50,6 @@ static int best_mode(Gop *g, long *score, int *bw, int *bh) {           /* once 
         if (SW) { if (w < SW || h < SH) continue; s = 1000000000 - s; }
         else if (w > 1920 || h > 1200) s = 1000000000 / s;              /* up to 1080p first; more only costs CPU */
         else if (w * 9 == h * 16) s += 500000;                          /* prefer the TV's shape */
-        if (!SW && i == g->Mode->Mode && w >= 1024 && h >= 720 && w <= 1920 && h <= 1200) s += 10000000;   /* the firmware's own choice is known to show */
         if (s > *score) { *score = s; best = (int)i; *bw = (int)w; *bh = (int)h; }
     }
     return best;
@@ -78,6 +77,13 @@ static void bind(void) {
     logf_("Screen sizes:%s", l);
 }
 void gfx_init(void) { stbtt_InitFont(&font, font_data, 0); bind(); }
+int gfx_displays(void) {                                                /* real outputs with at least one usable size */
+    static EFI_GUID dp = EFI_DEVICE_PATH_PROTOCOL_GUID, g = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID; EFI_HANDLE *hs = 0; UINTN hn = 0; int k = 0;
+    if (BS->LocateHandleBuffer(ByProtocol, &g, 0, &hn, &hs) != EFI_SUCCESS) return 0;
+    for (UINTN i = 0; i < hn; i++) { void *d; Gop *o = 0; if (BS->HandleProtocol(hs[i], &dp, &d) == EFI_SUCCESS && BS->HandleProtocol(hs[i], &g, (void **)&o) == EFI_SUCCESS && o && o->Mode && o->Mode->MaxMode) k++; }
+    BS->FreePool(hs); return k;
+}
+void gfx_reset(void) { SW = SH = 0; free(fb); fb = 0; bind(); }          /* choose the screen size afresh; only before cameras are set up */
 int gfx_check(void) {                                                   /* 1 if the displays changed and everything must be drawn again */
     Gop *l[16]; int n = list(l, 16), ch = n != nseen || broken;
     for (int i = 0; !ch && i < n; i++) ch = l[i] != seen[i];

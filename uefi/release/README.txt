@@ -25,3 +25,13 @@ Adoption and settings are in UVIEW\state, which releases never contain. A second
 firmware memory, so a wiped or brand-new stick on the same PC is still the same adopted Viewport.
 "Forget this Protect console" clears both.
 UVIEW\state holds the device's private key and Protect token: don't share a used stick or that folder.
+
+SCREEN STUCK AT A SMALL SIZE (such as 800x600)
+  1. In the BIOS, turn CSM / Legacy boot off (boot mode: UEFI only).
+  2. Still small? The viewer copies any graphics drivers it finds in the PC's
+     firmware to UVIEW\found and writes what it sees to UVIEW\graphics.txt.
+     Make a folder UVIEW\drivers and copy one driver (.efi) into it, with
+     vbt1.bin renamed to vbt.bin if there is one. Then boot again.
+  If a driver stops the PC, it restarts by itself and skips that driver.
+  If the screen stays black, delete UVIEW\drivers.
+  Use only drivers from this PC's own firmware or its maker.

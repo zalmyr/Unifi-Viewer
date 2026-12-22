@@ -10,6 +10,8 @@ static Pend pend[48];
 
 int protect_connected(void) { return connected; }
 const char *protect_err(void) { return err; }
+static char host_now[16];
+const char *protect_host(void) { return host_now; }
 
 /* ---- discovery ---- */
 static size_t tlv(uint8_t *o, int k, const void *d, size_t n) { o[0] = (uint8_t)k; o[1] = (uint8_t)(n >> 8); o[2] = (uint8_t)n; memcpy(o + 3, d, n); return n + 3; }
@@ -155,6 +157,7 @@ void protect_poll(void) {
         buf_fmt(&q, "Sec-WebSocket-Protocol: ucp4\r\nx-mode: 0\r\nx-type: UP Viewport\r\nx-ident: %s\r\nx-ip: %d.%d.%d.%d\r\nx-device-id: %s\r\nx-version: v" VERSION "\r\nx-adopted: %s\r\nx-guid: " GUID_STR "\r\nx-token: ", S.mac, my_ip[0], my_ip[1], my_ip[2], my_ip[3], S.anonymous_id, S.adopted ? "true" : "false");
         for (const char *t = S.token; *t; t++) if ((unsigned char)*t >= 32) buf_add(&q, t, 1);
         buf_str(&q, "\r\n");
+        snprintf(host_now, 16, "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
         char host[32]; snprintf(host, 32, "%d.%d.%d.%d:%d", ip[0], ip[1], ip[2], ip[3], port);
         seen[0] = 0;
         int ok = ws_dial(&ws, ip, port, strcmp(S.protocol, "ws") != 0, "/", host, q.p, S.fingerprint, seen);

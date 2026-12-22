@@ -87,7 +87,7 @@ static void draw_info(void) {
 }
 
 #define GUARD UVDIR L"starting.txt"
-static int guard;                                                       /* 1: remove the marker once we have been up for a while */
+static int guard;                                                       /* 1: remove the marker once we have been up for a while; 2: keep it */
 static void run(void) {
     uint64_t dog = 0, tick = 0, info_until = 0, look = 0, start = now_ms(); int confirmed = 0, first = 1, force = 1, was = -1;
     for (;;) {
@@ -95,7 +95,7 @@ static void run(void) {
         if (n >= dog) { if (video_healthy()) BS->SetWatchdogTimer(120, 0x10000, 0, 0); else { logf_("A video core stopped; restarting"); reboot_in(0); } dog = n + 5000; }
         if (reboot_at && n >= reboot_at) RS->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, 0);
         if (!confirmed && n - start > 180000) { confirmed = 1; update_confirm(); }
-        if (guard && n - start > 10000) { guard = 0; file_delete(boot_root, GUARD); }
+        if (guard && n - start > 10000) { if (guard == 1) file_delete(boot_root, GUARD); guard = 0; gpu_ok(); }
 #define STEP(s, f) if (first) stage("Starting: " s); f();
         STEP("network", net_poll) STEP("Protect", protect_poll) STEP("settings page", web_poll) STEP("cameras", video_poll)
         if (first) { first = 0; starting = 0; logf_("Started"); log_save(1); }
@@ -146,14 +146,18 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
     /* fast-boot firmware may not have started the network drivers */
     EFI_HANDLE *hs = 0; UINTN hn = 0; if (BS->LocateHandleBuffer(AllHandles, 0, 0, &hn, &hs) == EFI_SUCCESS) { for (UINTN i = 0; i < hn; i++) BS->ConnectController(hs[i], 0, 0, TRUE); BS->FreePool(hs); }
     gfx_check(); draw_status();                                         /* that may have replaced the display driver too */
+    if (gpu_drivers()) gfx_reset();
+    gpu_report();
     stage("Starting: random numbers"); rnd_init();
     stage("Starting: network"); net_init(); net_poll();
     stage("Starting: settings"); store_load();
     stage("Starting: security key"); tls_identity();
     /* if starting the other CPUs hangs, the watchdog restarts the PC, and the marker makes the next start do without them */
     stage("Starting: video"); int cores = 1; char *gt; size_t gn;
-    if (file_read(boot_root, GUARD, &gt, &gn)) { if (!strcmp(gt, APP_VERSION)) cores = 0; free(gt); }
-    if (cores) guard = file_write(boot_root, GUARD, APP_VERSION, strlen(APP_VERSION));
+    /* once can be somebody pulling the plug, so it takes two in a row; then every eighth start tries again */
+    int bad = 0; if (file_read(boot_root, GUARD, &gt, &gn)) { size_t l = strlen(APP_VERSION); if (!strncmp(gt, APP_VERSION " ", l + 1)) bad = atoi(gt + l + 1); free(gt); }
+    char gs[32]; if (bad >= 9) bad = 1;
+    cores = bad < 2; snprintf(gs, sizeof gs, APP_VERSION " %d", bad + 1); file_write(boot_root, GUARD, gs, strlen(gs)); guard = cores ? 1 : 2;
     BS->SetWatchdogTimer(120, 0x10000, 0, 0);
     video_init(cores);
     stage("Starting: saved cameras");

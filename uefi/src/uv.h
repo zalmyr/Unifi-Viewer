@@ -72,6 +72,7 @@ void net_init(void);
 void net_poll(void);
 int net_cable(void);
 enum { C_CONNECTING, C_OPEN, C_CLOSED };
+enum { DIAL_TLS = 1, DIAL_NOCERT = 2, DIAL_ALPN = 4 };                  /* the tls argument when dialling */
 typedef struct Conn Conn;
 Conn *conn_dial(const uint8_t ip[4], int port, int tls, const char *pin, char *seen_pin);
 int conn_state(Conn *c);
@@ -128,6 +129,7 @@ void protect_poll(void);
 void protect_kick(void);
 int protect_connected(void);
 const char *protect_err(void);
+const char *protect_host(void);                                         /* the console address in use */
 int protect_request(const char *action, const char *body, void (*cb)(void *arg, int ok, Json *body, const char *err), void *arg);
 void protect_cancel(void *arg);
 
@@ -151,6 +153,16 @@ extern int SW, SH;
 extern uint32_t *fb;                                                    /* back buffer, 0x00RRGGBB */
 void gfx_init(void);
 int gfx_check(void);
+int gfx_displays(void);
+void gfx_reset(void);
+
+/* ---- gpu.c ---- */
+void gpu_report(void);
+int gpu_drivers(void);
+void gpu_ok(void);
+void gpu_copy_to(EFI_FILE_HANDLE root);
+
+/* ---- gfx.c ---- */
 void gfx_rect(int x, int y, int w, int h, uint32_t c);
 int gfx_text(int x, int y, int px, uint32_t c, const char *s);          /* y = baseline; returns width */
 int gfx_text_w(int px, const char *s);

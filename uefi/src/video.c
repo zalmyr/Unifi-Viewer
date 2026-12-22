@@ -10,7 +10,7 @@ typedef struct Pkt { struct Pkt *next; size_t n; int h265, key, gen; uint8_t d[]
 enum { ST_WAIT, ST_ASK, ST_CONNECT, ST_LIVE };
 typedef struct {
     Slot s; int cam, on; int x, y, w, h;                                /* tile on screen */
-    int st; uint64_t next, cycle_at, last_video, shown_at; int tries; char err[96]; Ws ws; Buf rb; size_t roff; int ch;
+    int st; uint64_t next, cycle_at, last_video, shown_at; int tries; char err[96]; Ws ws; Buf rb; size_t roff; int ch, way;
     /* shared with the decoder CPU */
     volatile int lock, gen, qn; Pkt *qh, *qt; int need_key;
     uint32_t *pic[3]; int pw, ph; volatile int front, ready;            /* front: last finished picture or -1 */
@@ -239,25 +239,38 @@ static int pick(Tile *t) {
     return c->ch[best].id;
 }
 static void fail(Tile *t, const char *why) {
-    if (strcmp(t->err, why)) logf_("%s: %s", cams[t->cam].name, why);
+    if (strcmp(t->err, why) || t->tries < 4) logf_("%s: %s", cams[t->cam].name, why);
     int d = 1000 << MIN(t->tries, 3); t->tries++; tile_drop(t, why, d);
 }
+/* Consoles differ in what they accept, so after a failure try another way of connecting, and stay with the one that gives video. */
+static const struct { const char *name; int flags, flip, host; } way[] = {
+    {"normal", DIAL_TLS, 0, 0}, {"no certificate", DIAL_TLS | DIAL_NOCERT | DIAL_ALPN, 0, 0}, {"control address", DIAL_TLS, 0, 1}, {"other protocol", DIAL_TLS | DIAL_NOCERT, 1, 0},
+};
+static int good_way; static char last_try[160];
 static void on_alias(void *arg, int ok, Json *b, const char *e) {
-    Tile *t = arg; char path[640], hh[64], hdr[80]; uint8_t ip[4]; int port = S.stream_port, tls = strcmp(S.stream_protocol, "ws") != 0;
+    Tile *t = arg; char path[640], hh[64], hdr[160]; uint8_t ip[4]; int port = S.stream_port, tls = strcmp(S.stream_protocol, "ws") != 0;
+    int wy = (good_way + t->tries) % 4;
     if (!ok) { fail(t, e ? e : "Protect refused the stream"); return; }
     const char *u = json_str(b, "url", ""), *a = json_str(b, "alias", json_str(b, "streamAlias", ""));
     int have = 0;
+    if (!*u && strstr(a, "://")) u = a;
+    while (*a == '/') a++;
     if (*u) {
         tls = !strncmp(u, "wss://", 6); const char *h = strstr(u, "://"); if (!h) { fail(t, "bad stream address"); return; }
         h += 3; const char *s = strchr(h, '/'); size_t l = s ? (size_t)(s - h) : strlen(h);
         if (l < 64) { memcpy(hh, h, l); hh[l] = 0; have = parse_ip(hh, ip, &port); const char *c = strrchr(hh, ':'); if (!have && c) port = atoi(c + 1); }
         scpy(path, s ? s : "/", sizeof path);
-    } else if (*a) snprintf(path, sizeof path, "/%s?type=ubv", a);
+    } else if (*a) snprintf(path, sizeof path, "/%s%stype=ubv", a, strchr(a, '?') ? "&" : "?");
     else { fail(t, "Protect sent no stream address"); return; }
+    if (way[wy].flip) tls = !tls;
+    int dm; if (way[wy].host && parse_ip(protect_host(), ip, &dm)) have = 1;
     if (!have) { int dummy; if (!(S.nhosts && parse_ip(S.hosts[0], ip, &dummy)) && !parse_ip(S.adopted_from, ip, 0)) { fail(t, "no console address"); return; } }
     for (char *p = path; *p; p++) if ((unsigned char)*p <= 32) { fail(t, "bad stream address"); return; }
-    snprintf(hh, 64, "%d.%d.%d.%d:%d", ip[0], ip[1], ip[2], ip[3], port); snprintf(hdr, 80, "playerId: %s\r\n", S.player_id);
-    if (!ws_dial(&t->ws, ip, port, tls, path, hh, hdr, 0, 0)) { fail(t, "no free connection"); return; }
+    snprintf(hh, 64, "%d.%d.%d.%d:%d", ip[0], ip[1], ip[2], ip[3], port); snprintf(hdr, sizeof hdr, "playerId: %s\r\nAccept-Encoding: gzip\r\nUser-Agent: okhttp/4.9.3\r\n", S.player_id);
+    char tr[160]; snprintf(tr, sizeof tr, "%s: asking %s://%s, channel %d, %s (%s)", cams[t->cam].name, tls ? "wss" : "ws", hh, t->ch, *u ? "full address" : "alias", way[wy].name);
+    if (strcmp(tr, last_try) && t->tries < 8) { scpy(last_try, tr, sizeof last_try); logf_("%s", tr); }
+    t->way = wy;
+    if (!ws_dial(&t->ws, ip, port, tls ? way[wy].flags : 0, path, hh, hdr, 0, 0)) { fail(t, "no free connection"); return; }
     t->st = ST_CONNECT; t->last_video = now_ms();
 }
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
@@ -312,7 +325,7 @@ void video_poll(void) {
             for (int g = 0; g < 32 && (r = ws_poll(&t->ws, &m, &n)) > 0; g++) { t->st = ST_LIVE; if (buf_add(&t->rb, m, n)) ubv(t); }
             if (r < 0) fail(t, t->ws.err);
             else if (now_ms() - t->last_video > 15000) fail(t, "no video arriving");
-            else if (t->frames && t->st == ST_LIVE) { t->tries = 0; t->err[0] = 0; }
+            else if (t->frames && t->st == ST_LIVE && t->last_video > t->ws.t0 + 1) { if (t->tries || good_way != t->way) logf_("%s: video is arriving (%s)", cams[t->cam].name, way[t->way].name); good_way = t->way; t->tries = 0; t->err[0] = 0; }
         }
     }
     if (!ncpu_video && ntile) on_stack(solo, 0, stacks[63] + STK);
