@@ -27,8 +27,10 @@ static void ul(volatile int *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
 
 /* ---- decoder side: runs on other CPUs, never calls the firmware ---- */
 static void convert(Tile *t, AVFrame *f, int gen) {
-    int W = t->w, H = t->h, w = W, h = (int)((int64_t)W * f->height / f->width);
-    if (h > H) { h = H; w = (int)((int64_t)H * f->width / f->height); }
+    /* a 4:3 screen size (some firmware has only 800x600) is stretched wide by the TV, so squeeze the picture to come out right */
+    int wide = SW * 3 == SH * 4, fw = f->width * (wide ? 3 : 1), fh = f->height * (wide ? 4 : 1);
+    int W = t->w, H = t->h, w = W, h = (int)((int64_t)W * fh / fw);
+    if (h > H) { h = H; w = (int)((int64_t)H * fw / fh); }
     w &= ~1; h &= ~1; if (w < 16 || h < 16) return;
     int x = (W - w) / 2, y = (H - h) / 2, b;
     lk(&t->lock); for (b = 0; b < 3 && (b == t->front || b == t->reading); b++) { } ul(&t->lock);

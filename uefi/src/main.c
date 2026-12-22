@@ -64,7 +64,7 @@ static void draw_status(void) {
     int u = SH / 36, y = SH * 3 / 10; char b[200];
     gfx_rect(0, 0, SW, SH, 0x14171c);
     line(&y, u * 3, 0xffffff, "UniFi Viewer"); y += u;
-    const char *h = starting ? starting : !net_up ? "Waiting for the network. Check the cable." : !S.adopted && !S.nhosts ? "Ready to adopt" : !S.adopted ? "Adopting" : !protect_connected() ? "Connecting to Protect" : "Connected. Add cameras to this Viewport in Protect.";
+    const char *h = starting ? starting : !net_up ? net_cable() ? "Getting a network address" : "The network cable is unplugged" : !S.adopted && !S.nhosts ? "Ready to adopt" : !S.adopted ? "Adopting" : !protect_connected() ? "Connecting to Protect" : "Connected. Add cameras to this Viewport in Protect.";
     line(&y, u * 3 / 2, 0x4c9bff, h);
     if (net_up && !S.adopted && !S.nhosts) line(&y, u, 0xc4ccd8, "In UniFi Protect, open UniFi Devices and adopt \"UP Viewport\".");
     if (net_up && protect_err()[0] && !protect_connected()) { snprintf(b, 200, "Last problem: %s", protect_err()); line(&y, u, 0xe0a050, b); }

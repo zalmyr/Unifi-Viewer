@@ -70,6 +70,7 @@ extern uint8_t my_ip[4], my_mac[6];
 extern int net_up;
 void net_init(void);
 void net_poll(void);
+int net_cable(void);
 enum { C_CONNECTING, C_OPEN, C_CLOSED };
 typedef struct Conn Conn;
 Conn *conn_dial(const uint8_t ip[4], int port, int tls, const char *pin, char *seen_pin);

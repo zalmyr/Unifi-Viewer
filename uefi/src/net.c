@@ -17,33 +17,64 @@ int net_up;
 static CFG2 *cfgs[8]; static EFI_HANDLE nics[8]; static int nnic, nic = -1;
 static EFI_SERVICE_BINDING *tcp_sb, *udp_sb;
 
+static uint8_t ifbuf[4096];
+static int ip_set(const uint8_t *a) { return a[0] | a[1] | a[2] | a[3]; }
+/* A change of policy is what starts DHCP, so go static, then DHCP. Asking for DHCP when it already says DHCP does nothing. */
+static void dhcp_kick(int i) {
+    UINT32 was = 9, pol = 0; UINTN sz = sizeof was; EFI_STATUS g = cfgs[i]->GetData(cfgs[i], 1, &sz, &was);
+    EFI_STATUS a = cfgs[i]->SetData(cfgs[i], 1, sizeof pol, &pol); pol = 1; EFI_STATUS b = cfgs[i]->SetData(cfgs[i], 1, sizeof pol, &pol);
+    logf_("Asking for a network address on card %d (was %d/%d, %d, %d)", i + 1, (int)was, (int)(g & 255), (int)(a & 255), (int)(b & 255));
+}
+int net_cable(void) {                                                   /* 0 only if every card says it is unplugged */
+    static EFI_GUID g = EFI_SIMPLE_NETWORK_PROTOCOL_GUID; EFI_HANDLE *hs = 0; UINTN n = 0; int r = 0;
+    if (BS->LocateHandleBuffer(ByProtocol, &g, 0, &n, &hs) != EFI_SUCCESS || !n) return 1;
+    for (UINTN i = 0; i < n; i++) { EFI_SIMPLE_NETWORK *s = 0; if (BS->HandleProtocol(hs[i], &g, (void **)&s) == EFI_SUCCESS && s && s->Mode && (!s->Mode->MediaPresentSupported || s->Mode->MediaPresent)) r = 1; }
+    BS->FreePool(hs); return r;
+}
 void net_init(void) {
     EFI_HANDLE *hs = 0; UINTN n = 0;
     if (BS->LocateHandleBuffer(ByProtocol, &G_CFG2, 0, &n, &hs) != EFI_SUCCESS) { logf_("No network driver in this firmware (turn on Network Stack in the BIOS)"); return; }
     for (UINTN i = 0; i < n && nnic < 8; i++) {
         if (BS->HandleProtocol(hs[i], &G_CFG2, (void **)&cfgs[nnic]) != EFI_SUCCESS) continue;
         nics[nnic] = hs[i];
-        UINT32 pol = 1;                                                 /* DHCP */
-        cfgs[nnic]->SetData(cfgs[nnic], 1, sizeof pol, &pol);
         nnic++;
     }
     BS->FreePool(hs);
+    logf_("%d network card(s)", nnic);
+    for (int i = 0; i < nnic; i++) { UINTN sz = sizeof ifbuf; IFINFO *f = (IFINFO *)ifbuf; if (cfgs[i]->GetData(cfgs[i], 0, &sz, ifbuf) != EFI_SUCCESS || !ip_set(f->Ip)) dhcp_kick(i); }
+}
+/* second way to learn the address, for firmware whose configuration protocol does not report it */
+static int ip_from_udp(int i, uint8_t ip[4]) {
+    EFI_SERVICE_BINDING *sb = 0; EFI_HANDLE h = 0; EFI_UDP4 *u = 0; EFI_IP4_MODE_DATA m; int ok = 0;
+    if (BS->HandleProtocol(nics[i], &G_UDPSB, (void **)&sb) != EFI_SUCCESS || sb->CreateChild(sb, &h) != EFI_SUCCESS) return 0;
+    EFI_UDP4_CONFIG_DATA c; memset(&c, 0, sizeof c); c.TimeToLive = 64; c.UseDefaultAddress = TRUE; c.AllowDuplicatePort = TRUE; c.StationPort = 40001;
+    if (BS->HandleProtocol(h, &G_UDP, (void **)&u) == EFI_SUCCESS && u->Configure(u, &c) == EFI_SUCCESS) {
+        memset(&m, 0, sizeof m);
+        if (u->GetModeData(u, 0, &m, 0, 0) == EFI_SUCCESS) {
+            memcpy(ip, &m.ConfigData.StationAddress, 4); ok = ip_set(ip);
+            if (m.GroupTable) BS->FreePool(m.GroupTable);
+            if (m.RouteTable) BS->FreePool(m.RouteTable);
+            if (m.IcmpTypeList) BS->FreePool(m.IcmpTypeList);
+        }
+        u->Configure(u, 0);
+    }
+    sb->DestroyChild(sb, h);
+    return ok;
 }
 static void nic_check(void) {
-    static uint64_t next; static uint8_t buf[4096];
+    static uint64_t next, kick_at = 20000, wait = 20000; static int info_bad = -1, cable = 1; uint8_t *buf = ifbuf, u[4];
     if (now_ms() < next) return;
     next = now_ms() + 500;
     int found = 0;
     for (int i = 0; i < nnic; i++) {
         if (nic >= 0 && i != nic) continue;
-        UINTN sz = sizeof buf;
-        if (cfgs[i]->GetData(cfgs[i], 0, &sz, buf) != EFI_SUCCESS) continue;
-        IFINFO *f = (IFINFO *)buf;
-        if (i == 0 || nic == i) memcpy(my_mac, f->HwAddr, 6);
-        if (!(f->Ip[0] | f->Ip[1] | f->Ip[2] | f->Ip[3])) continue;
+        UINTN sz = sizeof ifbuf; IFINFO *f = (IFINFO *)buf; EFI_STATUS st = cfgs[i]->GetData(cfgs[i], 0, &sz, buf);
+        if (st != EFI_SUCCESS) { if (info_bad != (int)(st & 255)) { info_bad = (int)(st & 255); logf_("The network card's settings cannot be read (%d)", info_bad); } if (now_ms() < 5000) continue; memset(ifbuf, 0, sizeof(IFINFO)); }
+        if (st == EFI_SUCCESS && (i == 0 || nic == i)) memcpy(my_mac, f->HwAddr, 6);
+        if (!ip_set(f->Ip)) { if (now_ms() < 5000 || !ip_from_udp(i, u)) continue; memcpy(f->Ip, u, 4); if (memcmp(my_ip, u, 4)) logf_("Address found the second way"); }
         found = 1;
         if (nic < 0) {
-            nic = i; memcpy(my_mac, f->HwAddr, 6);
+            nic = i; if (st == EFI_SUCCESS) memcpy(my_mac, f->HwAddr, 6);
             BS->HandleProtocol(nics[i], &G_TCPSB, (void **)&tcp_sb);
             BS->HandleProtocol(nics[i], &G_UDPSB, (void **)&udp_sb);
             if (!tcp_sb || !udp_sb) logf_("This network card has no TCP/UDP driver");
@@ -52,6 +83,14 @@ static void nic_check(void) {
         break;
     }
     net_up = found && tcp_sb && udp_sb;
+    if (found) { kick_at = now_ms() + 20000; wait = 20000; return; }
+    int c = net_cable();
+    if (c && !cable) { kick_at = now_ms() + 5000; wait = 20000; }
+    cable = c;
+    if (c && now_ms() > kick_at) {                                      /* less and less often: each try is saved in the firmware's memory */
+        for (int i = 0; i < nnic; i++) dhcp_kick(i);
+        wait = MIN(wait * 2, 1800000); kick_at = now_ms() + wait;
+    }
 }
 
 /* ---- TCP ---- */
