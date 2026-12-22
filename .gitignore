@@ -13,3 +13,4 @@ dist/
 build/
 image/out/
 image/cache/
+uefi/build/

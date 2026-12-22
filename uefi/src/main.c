@@ -1,0 +1,129 @@
+#include "uv.h"
+#include <stdarg.h>
+EFI_SYSTEM_TABLE *ST; EFI_BOOT_SERVICES *BS; EFI_RUNTIME_SERVICES *RS; EFI_HANDLE IMG, boot_dev; EFI_FILE_HANDLE boot_root; int via_loader;
+static uint64_t tsc0, tsc_ms = 1; static int64_t epoch0; static uint64_t reboot_at;
+
+static uint64_t tsc(void) { uint32_t a, d; __asm__ volatile("rdtsc" : "=a"(a), "=d"(d)); return (uint64_t)d << 32 | a; }
+uint64_t now_ms(void) { return (tsc() - tsc0) / tsc_ms; }
+uint64_t port_ms(void) { return now_ms(); }
+uint64_t epoch_ms(void) { return epoch0 + now_ms(); }
+void epoch_set(uint64_t ms) { epoch0 = (int64_t)(ms - now_ms()); }
+void port_panic(const char *why) { logf_("Stopped: %s", why); }
+void reboot_in(int ms) { reboot_at = now_ms() + ms; }
+
+static char lg[64][160]; static int ln; static volatile int llk;
+void logf_(const char *f, ...) {
+    while (__atomic_exchange_n(&llk, 1, __ATOMIC_ACQUIRE)) __builtin_ia32_pause();
+    char *o = lg[ln++ % 64]; uint64_t s = tsc0 ? now_ms() / 1000 : 0; int n = snprintf(o, 160, "%02d:%02d:%02d ", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60));
+    va_list a; va_start(a, f); vsnprintf(o + n, 160 - n, f, a); va_end(a);
+#ifdef DEBUG_SERIAL
+    for (const char *p = o; ; p++) { uint8_t c = *p ? *p : '\n', st; do __asm__ volatile("inb %w1, %0" : "=a"(st) : "Nd"((uint16_t)0x3FD)); while (!(st & 32)); __asm__ volatile("outb %0, %w1" :: "a"(c), "Nd"((uint16_t)0x3F8)); if (!*p) break; }
+#endif
+    __atomic_store_n(&llk, 0, __ATOMIC_RELEASE);
+}
+const char *log_line(int b) { return b < 64 && b < ln ? lg[(ln - 1 - b) % 64] : ""; }
+
+/* ---- files ---- */
+EFI_FILE_HANDLE open_root(EFI_HANDLE dev) { static EFI_GUID g = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID; EFI_FILE_IO_INTERFACE *s = 0; EFI_FILE_HANDLE r = 0; if (BS->HandleProtocol(dev, &g, (void **)&s) != EFI_SUCCESS || s->OpenVolume(s, &r) != EFI_SUCCESS) return 0; return r; }
+int file_read(EFI_FILE_HANDLE root, const CHAR16 *path, char **out, size_t *len) {
+    EFI_FILE_HANDLE f; if (!root || root->Open(root, &f, (CHAR16 *)path, EFI_FILE_MODE_READ, 0) != EFI_SUCCESS) return 0;
+    UINT64 sz = 0; f->SetPosition(f, ~0ull); f->GetPosition(f, &sz); f->SetPosition(f, 0);
+    char *b = sz < 256u << 20 ? malloc(sz + 1) : 0; UINTN n = 0;
+    while (b && n < sz) { UINTN k = MIN(sz - n, 1u << 20); if (f->Read(f, &k, b + n) != EFI_SUCCESS || !k) break; n += k; }
+    f->Close(f); if (!b || n != sz) { free(b); return 0; }
+    b[n] = 0; *out = b; *len = n; return 1;
+}
+void file_delete(EFI_FILE_HANDLE root, const CHAR16 *p) { EFI_FILE_HANDLE f; if (root && root->Open(root, &f, (CHAR16 *)p, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0) == EFI_SUCCESS) f->Delete(f); }
+void file_mkdir(EFI_FILE_HANDLE root, const CHAR16 *p) { EFI_FILE_HANDLE f; if (root && root->Open(root, &f, (CHAR16 *)p, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, EFI_FILE_DIRECTORY) == EFI_SUCCESS) f->Close(f); }
+int file_write(EFI_FILE_HANDLE root, const CHAR16 *p, const void *d, size_t n) {
+    EFI_FILE_HANDLE f; if (!root) return 0;
+    file_delete(root, p);
+    if (root->Open(root, &f, (CHAR16 *)p, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0) != EFI_SUCCESS) return 0;
+    size_t o = 0; EFI_STATUS s = EFI_SUCCESS;
+    while (o < n && s == EFI_SUCCESS) { UINTN k = MIN(n - o, 1u << 20); s = f->Write(f, &k, (char *)d + o); if (!k) break; o += k; }
+    if (f->Flush(f) != EFI_SUCCESS) s = EFI_DEVICE_ERROR;
+    f->Close(f); return s == EFI_SUCCESS && o == n;
+}
+void factory_reset(void) { logf_("Forgetting the adoption"); video_stop(); store_reset(); protect_kick(); }
+
+/* ---- screens ---- */
+static void line(int *y, int px, uint32_t c, const char *s) { gfx_text((SW - gfx_text_w(px, s)) / 2, *y, px, c, s); *y += px * 17 / 10; }
+static void info_line(char *b, size_t n) { snprintf(b, n, "Settings page: http://%d.%d.%d.%d    PIN: %s", my_ip[0], my_ip[1], my_ip[2], my_ip[3], S.pin); }
+static void draw_status(void) {
+    int u = SH / 36, y = SH * 3 / 10; char b[200];
+    gfx_rect(0, 0, SW, SH, 0x14171c);
+    line(&y, u * 3, 0xffffff, "UniFi Viewer"); y += u;
+    const char *h = !net_up ? "Waiting for the network. Check the cable." : !S.adopted && !S.nhosts ? "Ready to adopt" : !S.adopted ? "Adopting" : !protect_connected() ? "Connecting to Protect" : "Connected. Add cameras to this Viewport in Protect.";
+    line(&y, u * 3 / 2, 0x4c9bff, h);
+    if (net_up && !S.adopted && !S.nhosts) line(&y, u, 0xc4ccd8, "In UniFi Protect, open UniFi Devices and adopt \"UP Viewport\".");
+    if (net_up && protect_err()[0] && !protect_connected()) { snprintf(b, 200, "Last problem: %s", protect_err()); line(&y, u, 0xe0a050, b); }
+    y += u;
+    if (net_up) { info_line(b, 200); line(&y, u, 0xc4ccd8, b); }
+    snprintf(b, 200, "MAC %.2s:%.2s:%.2s:%.2s:%.2s:%.2s    Version " APP_VERSION, S.mac, S.mac + 2, S.mac + 4, S.mac + 6, S.mac + 8, S.mac + 10); line(&y, u, 0x7d8796, b);
+    gfx_flush(0, 0, SW, SH);
+}
+static void draw_info(void) {
+    int u = MAX(12, SH / 50), w = SW * 3 / 4, h = u * 18, x = (SW - w) / 2, y = (SH - h) / 2, t = y + u * 2; char b[200];
+    gfx_rect(x, y, w, h, 0x1c2129);
+    info_line(b, 200); gfx_text(x + u, t, u * 5 / 4, 0xffffff, b); t += u * 2;
+    snprintf(b, 200, "%s, version " APP_VERSION ", %dx%d, %d video core(s), settings from %s", S.name, SW, SH, ncpu_video, store_from); gfx_text(x + u, t, u, 0xc4ccd8, b); t += u * 2;
+    for (int i = 7; i >= 0; i--) { gfx_text(x + u, t, u, 0x9aa4b2, log_line(i)); t += u * 8 / 5; }
+    gfx_flush(x, y, w, h);
+}
+
+static void run(void) {
+    uint64_t dog = 0, tick = 0, info_until = 0, start = now_ms(); int confirmed = 0, force = 1, was = -1;
+    for (;;) {
+        uint64_t n = now_ms();
+        if (n >= dog) { if (video_healthy()) BS->SetWatchdogTimer(120, 0x10000, 0, 0); else { logf_("A video core stopped; restarting"); reboot_in(0); } dog = n + 5000; }
+        if (reboot_at && n >= reboot_at) RS->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, 0);
+        if (!confirmed && n - start > 180000) { confirmed = 1; update_confirm(); }
+        net_poll(); protect_poll(); web_poll(); video_poll();
+        EFI_INPUT_KEY k;
+        if (ST->ConIn && ST->ConIn->ReadKeyStroke(ST->ConIn, &k) == EFI_SUCCESS) {
+            if (k.UnicodeChar == 'i' || k.UnicodeChar == 'I') { info_until = info_until ? 0 : n + 60000; force = 1; }
+        }
+        if (info_until && n > info_until) { info_until = 0; force = 1; }
+        int show = info_until != 0, mode = video_slots() ? 1 : 0;
+        if (mode != was) { was = mode; force = 1; }
+        if (show) { if (force || n > tick) { tick = n + 1000; draw_info(); } }
+        else if (mode) { if (force) { gfx_rect(0, 0, SW, SH, 0); gfx_flush(0, 0, SW, SH); } video_draw(force); }
+        else if (force || n > tick) { tick = n + 1000; draw_status(); }
+        force = 0;
+        BS->Stall(200);
+    }
+}
+EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
+    IMG = img; ST = st; BS = st->BootServices; RS = st->RuntimeServices;
+    BS->SetWatchdogTimer(120, 0x10000, 0, 0);
+#ifdef TEST_CRASH                                                       /* builds for the rollback tests */
+    RS->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, 0);
+#elif defined TEST_HANG
+    for (;;) __asm__("pause");
+#endif
+    uint64_t a = tsc(); BS->Stall(100000); tsc_ms = MAX(1, (tsc() - a) / 100); tsc0 = tsc();
+    /* our heap: half of the free memory, up to 1.5 GB */
+    UINTN ms = 0, mk, ds; UINT32 dv; uint64_t freep = 0; BS->GetMemoryMap(&ms, 0, &mk, &ds, &dv); ms += 8 * ds; char *mm = 0; BS->AllocatePool(EfiLoaderData, ms, (void **)&mm);
+    if (BS->GetMemoryMap(&ms, (void *)mm, &mk, &ds, &dv) == EFI_SUCCESS) for (UINTN o = 0; o < ms; o += ds) { EFI_MEMORY_DESCRIPTOR *d = (void *)(mm + o); if (d->Type == EfiConventionalMemory) freep += d->NumberOfPages; }
+    BS->FreePool(mm);
+    EFI_PHYSICAL_ADDRESS hp = 0; UINTN pg = MIN(freep / 2, 393216);
+    while (pg > 16384 && BS->AllocatePages(AllocateAnyPages, EfiLoaderData, pg, &hp) != EFI_SUCCESS) { pg = pg * 3 / 4; hp = 0; }
+    if (!hp) { ST->ConOut->OutputString(ST->ConOut, (CHAR16 *)L"Not enough memory\r\n"); BS->Stall(10000000); return EFI_OUT_OF_RESOURCES; }
+    heap_init((void *)(uintptr_t)hp, pg << 12);
+    logf_("UniFi Viewer " APP_VERSION ", %d MB for the app", (int)(pg >> 8));
+
+    static EFI_GUID gl = EFI_LOADED_IMAGE_PROTOCOL_GUID; EFI_LOADED_IMAGE *li = 0;
+    if (BS->HandleProtocol(img, &gl, (void **)&li) == EFI_SUCCESS) { boot_dev = li->DeviceHandle; via_loader = li->LoadOptions && li->LoadOptionsSize >= 14 && !memcmp(li->LoadOptions, L"uvload", 14); }
+    boot_root = open_root(boot_dev);
+    file_mkdir(boot_root, L"\\UVIEW");
+    char *rb; size_t rn; if (file_read(boot_root, UVDIR L"app\\rolledback.txt", &rb, &rn)) { free(rb); file_delete(boot_root, UVDIR L"app\\rolledback.txt"); logf_("The last update did not start; went back to the previous version"); }
+    EFI_TIME t; if (RS->GetTime(&t, 0) == EFI_SUCCESS) { int y = t.Year, m = t.Month, d = t.Day; y -= m <= 2; long era = y / 400, yoe = y - era * 400, doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; epoch0 = ((int64_t)(era * 146097LL + doe - 719468) * 86400 + t.Hour * 3600 + t.Minute * 60 + t.Second) * 1000; }
+
+    gfx_init(); gfx_rect(0, 0, SW, SH, 0x14171c); { int y = SH / 2; line(&y, SH / 12, 0xffffff, "UniFi Viewer"); } gfx_flush(0, 0, SW, SH);
+    /* fast-boot firmware may not have started the network drivers */
+    EFI_HANDLE *hs = 0; UINTN hn = 0; if (BS->LocateHandleBuffer(AllHandles, 0, 0, &hn, &hs) == EFI_SUCCESS) { for (UINTN i = 0; i < hn; i++) BS->ConnectController(hs[i], 0, 0, TRUE); BS->FreePool(hs); }
+    rnd_init(); net_init(); net_poll(); store_load(); tls_identity(); video_init();
+    if (S.adopted) { char *c; size_t n; if (store_load_configure(&c, &n)) { Json *j = json_parse(c, n); if (j) { video_configure(j); json_free(j); } free(c); } }
+    run();
+    return EFI_SUCCESS;
+}
