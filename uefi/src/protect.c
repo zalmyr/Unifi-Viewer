@@ -59,8 +59,13 @@ static void respond(const char *id, const char *body) {
     ucp_send(h.p, body); buf_free(&h);
 }
 static void on_console(void *a, int ok, Json *b, const char *e) { const char *c = ok ? json_str(b, "consoleId", 0) : 0; if (c && *c && strcmp(c, S.console_id)) { scpy(S.console_id, c, 64); store_save(); } }
+static uint64_t cams_at;
 static void on_cams(void *a, int ok, Json *b, const char *e) {
-    Json *c = json_get(b, "cameras");
+    Json *c = json_get(b, "cameras"); static char last[96]; char m[96];
+    cams_at = now_ms() + 15000;
+    if (!ok) snprintf(m, sizeof m, "Asking Protect for cameras failed: %s", e ? e : "error");
+    else { int k = 0; for (Json *x = c && c->type == 'a' ? c->child : 0; x; x = x->next) k++; snprintf(m, sizeof m, "Protect listed %d camera(s)", k); }
+    if (strcmp(m, last)) { scpy(last, m, sizeof last); logf_("%s", m); }
     if (ok && c && c->type == 'a' && c->child) {                        /* keep it, so a restart shows the same cameras */
         Buf t = {0}; buf_str(&t, "{\"cameras\":"); buf_add(&t, c->raw, c->rawlen); buf_str(&t, "}");
         store_save_configure(t.p, t.n); buf_free(&t); video_configure(b);
@@ -80,8 +85,10 @@ static void do_request(Json *h, Json *b) {
         respond(id, "{}");
         logf_("Configured by Protect as \"%s\"", S.name);
         Json *c = json_get(b, "cameras"), *l = json_get(json_get(b, "liveview"), "slots");
+        int nc = 0, ns = 0; for (Json *x = c && c->type == 'a' ? c->child : 0; x; x = x->next) nc++; for (Json *x = l && l->type == 'a' ? l->child : 0; x; x = x->next) ns++;
+        logf_("Protect sent %d camera(s) and %d live view slot(s)", nc, ns);
         if ((c && c->child) || (l && l->child)) { store_save_configure(b->raw, b->rawlen); video_configure(b); }
-        else protect_request("getAllCameraStatus", "{}", on_cams, 0);
+        else cams_at = 1;
         return;
     }
     if (!strcmp(act, "getInfo")) { Buf i = {0}; store_info(&i); respond(id, i.p); buf_free(&i); return; }
@@ -167,5 +174,6 @@ void protect_poll(void) {
         if (kicked || !ws.c) return;
     }
     if (r < 0) { char e[96]; scpy(e, ws.err, 96); target++; drop(e, connected ? 1000 : 5000); return; }
+    if (connected && S.adopted && !video_slots() && cams_at && now_ms() > cams_at) { cams_at = now_ms() + 15000; protect_request("getAllCameraStatus", "{}", on_cams, 0); }
     for (int i = 0; i < 48; i++) if (pend[i].cb && now_ms() > pend[i].until) pend_done(i, 0, 0, "no answer from Protect");
 }

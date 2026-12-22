@@ -24,33 +24,71 @@ __asm__(".section .rdata,\"dr\"\n.balign 16\n.globl font_data\nfont_data:\n.incb
 extern const uint8_t font_data[];
 
 int SW, SH; uint32_t *fb;
-static EFI_GRAPHICS_OUTPUT_PROTOCOL *gop; static stbtt_fontinfo font;
+static stbtt_fontinfo font;
+/* Every real display output. Firmware may replace these while running (drivers restarting, a TV being switched
+ * on), and then the old ones silently stop drawing, so gfx_check() looks again. */
+typedef EFI_GRAPHICS_OUTPUT_PROTOCOL Gop;
+static Gop *out[8]; static int nout; static Gop *seen[16]; static int nseen; static int broken;
 
-static uint64_t blt_ms(void) { uint64_t t = now_ms(); for (int i = 0; i < 4; i++) gfx_flush(0, 0, SW, SH); return now_ms() - t; }
-void gfx_init(void) {
-    static EFI_GUID g = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, cg = {0x26baccb1, 0x6f42, 0x11d4, {0xbc, 0xe7, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
-    if (BS->LocateProtocol(&g, 0, (void **)&gop) != EFI_SUCCESS || !gop) { SW = 640; SH = 480; fb = calloc(SW * SH, 4); logf_("No display found"); return; }
-    int best = -1; long bs = -1;
-    for (UINT32 i = 0; i < gop->Mode->MaxMode; i++) {
-        EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *m; UINTN n;
-        if (gop->QueryMode(gop, i, &n, &m) != EFI_SUCCESS) continue;
-        long w = m->HorizontalResolution, h = m->VerticalResolution, s = w * h;
-        if (w > 1920 || h > 1200) s = 1000000000 / s;                   /* up to 1080p first; more only costs CPU */
-        else if (w * 9 == h * 16) s += 500000;                          /* prefer the TV's shape */
-        if (s > bs) { bs = s; best = (int)i; }
+static int list(Gop **l, int cap) {
+    static EFI_GUID g = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, dp = EFI_DEVICE_PATH_PROTOCOL_GUID; EFI_HANDLE *hs = 0; UINTN hn = 0; int n = 0; Gop *o;
+    if (BS->LocateHandleBuffer(ByProtocol, &g, 0, &hn, &hs) == EFI_SUCCESS) {
+        /* the firmware's combined console has no device path; it is only used when there is nothing else */
+        for (UINTN i = 0; i < hn && n < cap; i++) { void *d; if (BS->HandleProtocol(hs[i], &dp, &d) == EFI_SUCCESS && BS->HandleProtocol(hs[i], &g, (void **)&o) == EFI_SUCCESS && o && o->Mode) l[n++] = o; }
+        BS->FreePool(hs);
     }
-    if (best >= 0 && (UINT32)best != gop->Mode->Mode) gop->SetMode(gop, best);
-    SW = gop->Mode->Info->HorizontalResolution; SH = gop->Mode->Info->VerticalResolution;
-    fb = calloc((size_t)SW * SH, 4);
-    stbtt_InitFont(&font, font_data, 0);
-    uint64_t a = blt_ms();
+    if (!n && BS->LocateProtocol(&g, 0, (void **)&o) == EFI_SUCCESS && o && o->Mode) l[n++] = o;
+    return n;
+}
+static int best_mode(Gop *g, long *score, int *bw, int *bh) {           /* once SW and SH are set: that size, or the smallest that holds it */
+    int best = -1; *score = -1;
+    for (UINT32 i = 0; i < g->Mode->MaxMode; i++) {
+        EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *m; UINTN n;
+        if (g->QueryMode(g, i, &n, &m) != EFI_SUCCESS) continue;
+        long w = m->HorizontalResolution, h = m->VerticalResolution, s = w * h;
+        if (!s) continue;
+        if (SW) { if (w < SW || h < SH) continue; s = 1000000000 - s; }
+        else if (w > 1920 || h > 1200) s = 1000000000 / s;              /* up to 1080p first; more only costs CPU */
+        else if (w * 9 == h * 16) s += 500000;                          /* prefer the TV's shape */
+        if (s > *score) { *score = s; best = (int)i; *bw = (int)w; *bh = (int)h; }
+    }
+    return best;
+}
+static uint64_t blt_ms(void) { uint64_t t = now_ms(); for (int i = 0; i < 4; i++) gfx_flush(0, 0, SW, SH); return now_ms() - t; }
+static void bind(void) {
+    static EFI_GUID cg = {0x26baccb1, 0x6f42, 0x11d4, {0xbc, 0xe7, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
+    long s; int w = 0, h = 0;
+    nseen = list(seen, 16); nout = 0; broken = 0;
+    if (!SW) { long top = -1; int W = 0, H = 0; for (int i = 0; i < nseen; i++) if (best_mode(seen[i], &s, &w, &h) >= 0 && s > top) { top = s; W = w; H = h; } SW = W; SH = H; }
+    if (!SW) { SW = 640; SH = 480; }
+    if (!fb) fb = calloc((size_t)SW * SH, 4);
+    for (int i = 0; i < nseen && nout < 8; i++) {
+        Gop *g = seen[i]; int m = best_mode(g, &s, &w, &h); EFI_STATUS st = EFI_SUCCESS;
+        if (m >= 0 && ((UINT32)m != g->Mode->Mode || (int)g->Mode->Info->HorizontalResolution != w)) st = g->SetMode(g, m);
+        if (m < 0 || st != EFI_SUCCESS) { logf_("Display %d cannot show %dx%d", i + 1, SW, SH); continue; }
+        out[nout++] = g;
+    }
+    if (!nout) { logf_("No usable display (%d found)", nseen); return; }
+    uint64_t a = blt_ms(), z = a;
     if (a > 60) {                                                       /* uncached screen memory: ask for write-combining */
         struct { void *f[7]; EFI_STATUS (EFIAPI *SetAttr)(void *, EFI_PHYSICAL_ADDRESS, UINT64, UINT64); } *cpu = 0;
-        if (gop->Mode->FrameBufferBase && BS->LocateProtocol(&cg, 0, (void **)&cpu) == EFI_SUCCESS) cpu->SetAttr(cpu, gop->Mode->FrameBufferBase, (gop->Mode->FrameBufferSize + 0xFFFFF) & ~0xFFFFFull, EFI_MEMORY_WC);
+        if (BS->LocateProtocol(&cg, 0, (void **)&cpu) == EFI_SUCCESS) for (int i = 0; i < nout; i++) { EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *m = out[i]->Mode; if (m->FrameBufferBase) cpu->SetAttr(cpu, m->FrameBufferBase, (m->FrameBufferSize + 0xFFFFF) & ~0xFFFFFull, EFI_MEMORY_WC); }
+        z = blt_ms();
     }
-    logf_("Screen %dx%d, %d modes, full redraw %d -> %d ms", SW, SH, (int)gop->Mode->MaxMode, (int)a / 4, a > 60 ? (int)blt_ms() / 4 : (int)a / 4);
+    logf_("Screen %dx%d on %d of %d display(s), full redraw %d -> %d ms", SW, SH, nout, nseen, (int)a / 4, (int)z / 4);
 }
-void gfx_flush(int x, int y, int w, int h) { if (gop) gop->Blt(gop, (EFI_GRAPHICS_OUTPUT_BLT_PIXEL *)fb, EfiBltBufferToVideo, x, y, x, y, w, h, (UINTN)SW * 4); }
+void gfx_init(void) { stbtt_InitFont(&font, font_data, 0); bind(); }
+int gfx_check(void) {                                                   /* 1 if the displays changed and everything must be drawn again */
+    Gop *l[16]; int n = list(l, 16), ch = n != nseen || broken;
+    for (int i = 0; !ch && i < n; i++) ch = l[i] != seen[i];
+    for (int i = 0; !ch && i < nout; i++) { EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *m = out[i]->Mode->Info; ch = (int)m->HorizontalResolution < SW || (int)m->VerticalResolution < SH; }
+    if (ch) bind();
+    return ch;
+}
+void gfx_flush(int x, int y, int w, int h) {
+    x = MAX(x, 0); y = MAX(y, 0); w = MIN(w, SW - x); h = MIN(h, SH - y); if (w <= 0 || h <= 0) return;
+    for (int i = 0; i < nout; i++) if (out[i]->Blt(out[i], (EFI_GRAPHICS_OUTPUT_BLT_PIXEL *)fb, EfiBltBufferToVideo, x, y, x, y, w, h, (UINTN)SW * 4) != EFI_SUCCESS) broken = 1;
+}
 void gfx_rect(int x, int y, int w, int h, uint32_t c) {
     int x1 = MIN(x + w, SW), y1 = MIN(y + h, SH); x = MAX(x, 0); y = MAX(y, 0);
     for (; y < y1; y++) for (int i = x; i < x1; i++) fb[(size_t)y * SW + i] = c;

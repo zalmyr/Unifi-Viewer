@@ -147,6 +147,7 @@ extern int ncpu_video;
 extern int SW, SH;
 extern uint32_t *fb;                                                    /* back buffer, 0x00RRGGBB */
 void gfx_init(void);
+int gfx_check(void);
 void gfx_rect(int x, int y, int w, int h, uint32_t c);
 int gfx_text(int x, int y, int px, uint32_t c, const char *s);          /* y = baseline; returns width */
 int gfx_text_w(int px, const char *s);

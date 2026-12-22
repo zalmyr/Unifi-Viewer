@@ -60,6 +60,7 @@ static void draw_status(void) {
     y += u;
     if (net_up) { info_line(b, 200); line(&y, u, 0xc4ccd8, b); }
     snprintf(b, 200, "MAC %.2s:%.2s:%.2s:%.2s:%.2s:%.2s    Version " APP_VERSION, S.mac, S.mac + 2, S.mac + 4, S.mac + 6, S.mac + 8, S.mac + 10); line(&y, u, 0x7d8796, b);
+    for (int i = 5; i >= 0; i--) gfx_text(u, SH - u - i * u, u * 2 / 3, 0x5d6776, log_line(i));   /* so a photo of the screen is enough to see what is wrong */
     gfx_flush(0, 0, SW, SH);
 }
 static void draw_info(void) {
@@ -72,13 +73,14 @@ static void draw_info(void) {
 }
 
 static void run(void) {
-    uint64_t dog = 0, tick = 0, info_until = 0, start = now_ms(); int confirmed = 0, force = 1, was = -1;
+    uint64_t dog = 0, tick = 0, info_until = 0, look = 0, start = now_ms(); int confirmed = 0, force = 1, was = -1;
     for (;;) {
         uint64_t n = now_ms();
         if (n >= dog) { if (video_healthy()) BS->SetWatchdogTimer(120, 0x10000, 0, 0); else { logf_("A video core stopped; restarting"); reboot_in(0); } dog = n + 5000; }
         if (reboot_at && n >= reboot_at) RS->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, 0);
         if (!confirmed && n - start > 180000) { confirmed = 1; update_confirm(); }
         net_poll(); protect_poll(); web_poll(); video_poll();
+        if (n >= look) { look = n + 2000; if (gfx_check()) force = 1; }
         EFI_INPUT_KEY k;
         if (ST->ConIn && ST->ConIn->ReadKeyStroke(ST->ConIn, &k) == EFI_SUCCESS) {
             if (k.UnicodeChar == 'i' || k.UnicodeChar == 'I') { info_until = info_until ? 0 : n + 60000; force = 1; }
@@ -122,6 +124,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
     gfx_init(); gfx_rect(0, 0, SW, SH, 0x14171c); { int y = SH / 2; line(&y, SH / 12, 0xffffff, "UniFi Viewer"); } gfx_flush(0, 0, SW, SH);
     /* fast-boot firmware may not have started the network drivers */
     EFI_HANDLE *hs = 0; UINTN hn = 0; if (BS->LocateHandleBuffer(AllHandles, 0, 0, &hn, &hs) == EFI_SUCCESS) { for (UINTN i = 0; i < hn; i++) BS->ConnectController(hs[i], 0, 0, TRUE); BS->FreePool(hs); }
+    gfx_check(); draw_status();                                         /* that may have replaced the display driver too */
     rnd_init(); net_init(); net_poll(); store_load(); tls_identity(); video_init();
     if (S.adopted) { char *c; size_t n; if (store_load_configure(&c, &n)) { Json *j = json_parse(c, n); if (j) { video_configure(j); json_free(j); } free(c); } }
     run();
