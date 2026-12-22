@@ -83,7 +83,8 @@ static void setup(void) {
 }
 void gfx_open(void) {
     for (int i = 0; i < 100 && (dfd = card()) < 0; i++) usleep(100000);
-    if (dfd < 0) { logf_("No graphics driver"); SW = 1920; SH = 1080; fb = calloc((size_t)SW * SH, 4); return; }
+    for (int i = 0; i < 20 && dfd >= 0 && fw; i++) { usleep(100000); close(dfd); fw = 0; dfd = card(); }     /* the real driver may still be on its way */
+    if (dfd < 0) { plat_basic_video(); logf_("No graphics driver"); SW = 1920; SH = 1080; fb = calloc((size_t)SW * SH, 4); return; }
     drmSetMaster(dfd); if (fw) logf_("Only the firmware's basic picture is available (no graphics driver)");
     for (int i = 0; i < 30 && !(sig = look(1)); i++) usleep(100000);     /* a TV can take a moment to answer */
     setup();

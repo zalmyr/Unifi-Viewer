@@ -2,6 +2,10 @@ linux-lts 7.3.10-r0
 linux-firmware-i915 20261124-r0
 linux-firmware-rtl_nic 20261124-r0
 libva-intel-driver 2.4.1-r2
+intel-media-driver 26.2.4-r0
+intel-gmmlib 22.10.1-r0
+libstdc++ 15.2.0-r9
+libgcc 15.2.0-r9
 libva 2.24.1-r0
 libdrm 2.4.134-r0
 libpciaccess 0.19-r0

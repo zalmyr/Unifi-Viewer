@@ -10,7 +10,7 @@ if [ ! -f build/alpine/.done ]; then
   echo "$MR_SHA  build/apk/$MR" | sha256sum -c --quiet -                 # the one thing trusted by checksum: it carries Alpine's signing keys
   tar xzf build/apk/$MR -C build/keys --strip-components=4 ./etc/apk/keys
   rm -rf build/alpine
-  python3 tools/apk.py build/keys build/apk build/alpine $M linux-lts linux-firmware-i915 linux-firmware-rtl_nic libva-intel-driver libva libdrm libpciaccess musl busybox-static musl-dev linux-headers libva-dev libdrm-dev
+  python3 tools/apk.py build/keys build/apk build/alpine $M linux-lts linux-firmware-i915 linux-firmware-rtl_nic libva-intel-driver intel-media-driver intel-gmmlib libstdc++ libgcc libva libdrm libpciaccess musl busybox-static musl-dev linux-headers libva-dev libdrm-dev
   rm -rf build/sysroot; mkdir -p build/sysroot
   for p in musl musl-dev linux-headers libva libva-dev libdrm libdrm-dev libpciaccess; do cp -a build/alpine/$p/. build/sysroot/; done
   touch build/alpine/.done

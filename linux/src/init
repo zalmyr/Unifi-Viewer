@@ -5,7 +5,8 @@
 export PATH=/bin
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
 echo /lib/firmware > /sys/module/firmware_class/parameters/path 2>/dev/null
-while read -r m; do insmod "/mods/$m" 2>/dev/null || echo "module $m did not load" > /dev/kmsg; done < /mods/order
+hv=; grep -qs "^Microsoft" /sys/class/dmi/id/sys_vendor && hv=1
+while read -r m; do case $m in hv_*|hyperv_*|hid_hyperv*) [ $hv ] || continue;; esac; insmod "/mods/$m" 2>/dev/null || { echo "module $m did not load" > /dev/kmsg; [ $m != hv_vmbus.ko ] || hv=; }; done < /mods/order
 mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null
 ifconfig lo 127.0.0.1 up
 code=0; fails=0

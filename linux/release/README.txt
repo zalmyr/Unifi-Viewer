@@ -11,6 +11,29 @@ NEW STICK
   3. In the PC's BIOS turn Secure Boot off, and start from the stick (the entry that begins with UEFI:).
   The CSM and Network Stack settings don't matter.
 
+WHICH COMPUTERS
+  Any 64-bit PC with UEFI: Intel or AMD, network by cable, 2 GB of memory or more. One viewer.efi for all of them.
+  Intel graphics from about 2013 on decode the video themselves; AMD and other graphics leave it to the processor.
+  With AMD or Nvidia the screen keeps the size the PC started with.
+  Not covered: Wi-Fi, ARM boards such as the Raspberry Pi, and PCs with only an old-style BIOS.
+
+HYPER-V (unifi-viewer.vhdx)
+  1. Copy unifi-viewer.vhdx to a folder outside the git checkout: the VM writes to it.
+  2. Create a VM: Generation 2, 2048 MB of memory without Dynamic Memory, 2 or more processors, "Use an existing virtual hard disk".
+  3. Network: an External switch, on the same network as the Protect console. "Default Switch" is hidden behind the PC, so Protect can't find the viewer there.
+  4. Settings, Security: turn Secure Boot off.
+  5. Start it. The screen shows its address and PIN. Adopt it in Protect; it is a separate Viewport from the one on the mini PC.
+
+  The same steps in PowerShell as administrator, after changing the path and the switch name:
+
+  New-VM -Name "UniFi Viewer" -Generation 2 -MemoryStartupBytes 2GB -VHDPath C:\VMs\unifi-viewer.vhdx -SwitchName "External"
+  Set-VMFirmware "UniFi Viewer" -EnableSecureBoot Off
+  Set-VMMemory "UniFi Viewer" -DynamicMemoryEnabled $false
+  Set-VMProcessor "UniFi Viewer" -Count 4
+  Start-VM "UniFi Viewer"
+
+  Updates go through the settings page there too, with the same viewer.efi.
+
 INTERNAL DRIVE
   Settings page, Install on this PC. After that the stick can come out.
 
@@ -19,6 +42,7 @@ IF SOMETHING IS WRONG
   Settings page, Update, "Go back to the version before" does the same by hand.
   Video looks wrong: settings page, Picture, Video decoding, CPU only.
   Screen stays black: the settings page still works. UVIEW\log.txt and UVIEW\kernel.txt on the stick say what happened.
+  A graphics driver that fails is left out from the next start on (UVIEW\basic-video.txt). Choosing Automatic decoding again tries it once more.
   UVIEW\linux-options.txt (one line, optional) is added to the Linux start-up options, for example: nomodeset
 
 WHAT'S INSIDE

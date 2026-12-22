@@ -67,6 +67,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *ST) {
     if (BS->AllocatePool(EfiLoaderData, nn + 4096, (void **)&head) != EFI_SUCCESS) return EFI_OUT_OF_RESOURCES;
     memset(head, 0, nn + 4096); cpio("uvboot", 040755, 0, 0); cpio("uvboot/info", 0100600, info, (UINT32)in); if (nv) cpio("uvboot/nv.json", 0100600, nv, (UINT32)nn); cpio("TRAILER!!!", 0, 0, 0); hn = (hn + 511) & ~511ull;
     if (rdf(L"\\UVIEW\\linux-options.txt", &x, &xn)) { UINTN i = 0; while (cmd[i]) i++; cmd[i++] = ' '; for (UINTN j = 0; j < xn && i < 510; j++) cmd[i++] = x[j] < 32 ? ' ' : (CHAR16)x[j]; cmd[i] = 0; }
+    if (rdf(L"\\UVIEW\\basic-video.txt", &x, &xn)) { UINTN i = 0; while (cmd[i]) i++; if (i < 500) for (const CHAR16 *q = L" nomodeset"; (cmd[i++] = *q++);) { } }
     s = BS->LoadImage(FALSE, img, 0, (void *)kern, (UINTN)(kern_end - kern), &k); if (s != EFI_SUCCESS) return s;
     if (BS->HandleProtocol(k, &gl, (void **)&li) != EFI_SUCCESS) return EFI_LOAD_ERROR;
     UINTN n = 0; while (cmd[n]) n++; li->LoadOptions = cmd; li->LoadOptionsSize = (UINT32)(n + 1) * 2;

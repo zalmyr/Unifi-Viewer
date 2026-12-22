@@ -52,6 +52,8 @@ void net_init(void) {
 }
 /* The network sees the same Ubiquiti address that Protect is told, as with the real thing. */
 static void nic_mac(Nic *n, int which) {
+    char p[96], l[256]; snprintf(p, sizeof p, "/sys/class/net/%s/device/driver", n->name); ssize_t k = readlink(p, l, sizeof l - 1);
+    if (k > 0 && (l[k] = 0, strstr(l, "hv_netvsc") || strstr(l, "vmxnet3"))) return;    /* Hyper-V and VMware drop traffic from an address they did not hand out */
     uint8_t m[6]; struct ifreq r; memset(&r, 0, sizeof r); if (hex_dec(S.mac, m, 6) != 6) return;
     if (which) m[3] ^= (uint8_t)(which << 4);                           /* a second card must not have the same one */
     nic_updown(n->name, 0); r.ifr_hwaddr.sa_family = 1; memcpy(r.ifr_hwaddr.sa_data, m, 6);

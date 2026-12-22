@@ -1,7 +1,7 @@
 # UniFi Viewer on a small Linux
 
-The viewer from [`../uefi`](../uefi) with Linux underneath instead of the PC's firmware: Intel's graphics chip decodes the
-video, the screen runs at the TV's own size (up to 1080p), and network cards use real drivers. Everything is one 23 MB file,
+The viewer from [`../uefi`](../uefi) with Linux underneath instead of the PC's firmware: Intel graphics decode the
+video, the screen runs at the TV's own size (up to 1080p), and network cards use real drivers. Everything is one 35 MB file,
 `viewer.efi`, so installing, updating and rolling back work exactly as before, and either version can be updated to the other.
 
 | Part | Where |
@@ -26,6 +26,18 @@ sudo apt-get install -y clang lld llvm nasm make gnu-efi curl python3 openssl xz
 
 Alpine packages are checked against Alpine's signing keys, which come from a release archive pinned by checksum.
 
+## Which computers
+
+| | |
+| --- | --- |
+| PC | 64-bit x86 with UEFI, 2 GB of memory; not ARM, not BIOS-only |
+| Video decoding | Intel graphics: `i965` driver first, `iHD` for chips it doesn't know (N100 and similar). Others: CPU |
+| Screen | Intel, Hyper-V, VMware, VirtualBox, QEMU: own driver. AMD, Nvidia: the firmware's picture size |
+| Network | Intel, Realtek, Broadcom, Marvell, Atheros and others by cable, common USB adapters; no Wi-Fi |
+| Virtual machines | Hyper-V Generation 2 from `release/unifi-viewer.vhdx`; its drivers are in every build |
+
+The list of drivers is in `tools/mods.py`.
+
 ## When something fails
 
 | What | Then |
@@ -34,6 +46,7 @@ Alpine packages are checked against Alpine's signing keys, which come from a rel
 | Decoding on the graphics chip | the CPU decodes that camera |
 | The graphics chip hangs for 20 s | restart; after the second time, CPU only until "Automatic" is saved again |
 | The viewer stops | started again; after 5 times, restart |
+| A graphics driver takes the screen and fails | restart with the firmware's picture |
 | Linux hangs | hardware watchdog restarts the PC, if it has one |
 | An update doesn't start | the loader puts the previous version back |
 

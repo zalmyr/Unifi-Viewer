@@ -11,6 +11,7 @@ uint64_t port_ms(void);
 void plat_wake(void);                                                   /* from any thread: there is something to draw */
 int plat_epoll(void);
 void plat_restart(void);                                                /* starts only the viewer again */
+void plat_basic_video(void);                                            /* restarts the PC without graphics drivers, if there were any */
 size_t heap_used(void);
 void plat_run(const char *const argv[], int wait);
 extern char boot_disk[32], boot_part[32];                               /* sdb, sdb1 */

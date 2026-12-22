@@ -33,6 +33,12 @@ void plat_run(const char *const argv[], int wait) {
 }
 size_t heap_used(void) { char b[64] = ""; int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC); if (fd >= 0) { ssize_t n = read(fd, b, 63); b[n > 0 ? n : 0] = 0; close(fd); } char *s = strchr(b, ' '); return s ? (size_t)atoll(s) * 4096 : 0; }
 static void plat_dog(void) { if (dogfd >= 0 && write(dogfd, "\n", 1)) { } }
+static void plat_reboot(void);
+void plat_basic_video(void) {                                           /* a graphics driver took the screen and failed: start again without any (stub.c reads the file) */
+    char c[1024]; int fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC); ssize_t n = fd < 0 ? -1 : read(fd, c, sizeof c - 1); if (fd >= 0) close(fd);
+    if (n <= 0 || (c[n] = 0, strstr(c, "nomodeset")) || !file_write(boot_root, UVDIR L"basic-video.txt", "1", 1)) return;
+    logf_("The graphics driver does not work on this PC; starting again with the firmware's basic picture"); plat_reboot();
+}
 static void plat_reboot(void) { logf_("Restarting the PC"); log_save(1); sync(); mount(0, MNT, 0, MS_REMOUNT | MS_RDONLY, 0); reboot(RB_AUTOBOOT); for (;;) sleep(1); }
 void plat_restart(void) { log_save(1); sync(); _exit(42); }
 static int plat_key(void) { char c = 0; return keyfd >= 0 && read(keyfd, &c, 1) == 1 ? c : 0; }

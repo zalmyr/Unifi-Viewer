@@ -12,6 +12,7 @@
 #include <va/va_drm.h>
 #include <va/va_drmcommon.h>
 #include <va/va_vpp.h>
+#include <xf86drm.h>
 #define STUCK UVDIR L"gpu-stuck.txt"
 static VADisplay dpy; static AVBufferRef *dev; static char nm[96]; static VAConfigID vpp = VA_INVALID_ID; static int bad_vpp;
 static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
@@ -20,16 +21,21 @@ struct HwOut { VAContextID cx; VASurfaceID s; int w, h; };
 static void quiet(void *c, const char *m) { static int n; char l[120]; if (n++ > 12) return; scpy(l, m, sizeof l); l[strcspn(l, "\n")] = 0; if (l[0]) logf_("Video driver: %s", l); }
 static int stuck_count(void) { char *t; size_t n; int k = 0; if (file_read(boot_root, STUCK, &t, &n)) { k = atoi(t); free(t); } return k; }
 void hw_stuck(void) { char b[8]; int k = stuck_count() + 1; snprintf(b, sizeof b, "%d", k); file_write(boot_root, STUCK, b, strlen(b)); }
-void hw_forget_trouble(void) { file_delete(boot_root, STUCK); }
+void hw_forget_trouble(void) { file_delete(boot_root, STUCK); file_delete(boot_root, UVDIR L"basic-video.txt"); }
 const char *hw_name(void) { return nm; }
 int hw_init(void) {
     int maj, min, fd = -1; char p[40]; VAStatus st;
     if (stuck_count() >= 2) { logf_("The graphics chip got stuck twice, so the CPU decodes. Save \"Automatic\" on the settings page to try it again."); return 0; }
     for (int i = 128; i < 136 && fd < 0; i++) { snprintf(p, sizeof p, "/dev/dri/renderD%d", i); fd = open(p, O_RDWR | O_CLOEXEC); }
     if (fd < 0) { logf_("No graphics chip for video, the CPU decodes"); return 0; }
-    if (!(dpy = vaGetDisplayDRM(fd))) { close(fd); return 0; }
-    vaSetErrorCallback(dpy, quiet, 0); vaSetInfoCallback(dpy, 0, 0);
-    if ((st = vaInitialize(dpy, &maj, &min)) != VA_STATUS_SUCCESS) { logf_("The video driver did not start: %s", vaErrorStr(st)); vaTerminate(dpy); dpy = 0; close(fd); return 0; }
+    static const char *const dn[] = {"i965", "iHD"}; drmVersion *v = drmGetVersion(fd); int intel = v && !strcmp(v->name, "i915"); if (v) drmFreeVersion(v);
+    for (int i = 0; i < (intel ? 2 : 1); i++) {                          /* the older driver knows its own chips and turns down newer ones */
+        if (!(dpy = vaGetDisplayDRM(fd))) { close(fd); return 0; }
+        vaSetErrorCallback(dpy, quiet, 0); vaSetInfoCallback(dpy, 0, 0); if (intel) vaSetDriverName(dpy, (char *)dn[i]);
+        if ((st = vaInitialize(dpy, &maj, &min)) == VA_STATUS_SUCCESS) break;
+        logf_("Video driver %s did not start: %s", intel ? dn[i] : "", vaErrorStr(st)); vaTerminate(dpy); dpy = 0;
+    }
+    if (!dpy) { close(fd); return 0; }
     scpy(nm, vaQueryVendorString(dpy), sizeof nm);
     VAProfile *pr = malloc(sizeof *pr * (size_t)vaMaxNumProfiles(dpy)); int n = 0, a = 0, h = 0; if (pr && vaQueryConfigProfiles(dpy, pr, &n) == VA_STATUS_SUCCESS)
         for (int i = 0; i < n; i++) { VAEntrypoint e[16]; int k = 0; if (vaMaxNumEntrypoints(dpy) > 16 || vaQueryConfigEntrypoints(dpy, pr[i], e, &k)) continue; for (int j = 0; j < k; j++) if (e[j] == VAEntrypointVLD) { a |= pr[i] == VAProfileH264High; h |= pr[i] == VAProfileHEVCMain; } }

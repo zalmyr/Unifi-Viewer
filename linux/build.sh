@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds release/: the same stick layout as ../uefi, with a small Linux inside viewer.efi. The loader is the one from ../uefi.
-# Needs: clang lld llvm nasm make gnu-efi curl python3 openssl xz cpio pkg-config gcc
+# release/unifi-viewer.vhdx is the same thing as a disk for a Generation 2 Hyper-V VM, which cannot start from a stick.
+# Needs: clang lld llvm nasm make gnu-efi curl python3 openssl xz cpio pkg-config gcc mtools dosfstools gdisk qemu-utils
 set -euo pipefail
 cd "$(dirname "$0")"
 VERSION=$(cat VERSION); tools/deps.sh
@@ -16,8 +17,10 @@ R=build/root; rm -rf $R; mkdir -p $R/{bin,dev,proc,sys,run,tmp,etc,mods,lib/dri,
 cp $A/busybox-static/bin/busybox.static $R/bin/busybox; cp build/viewer $R/viewer; cp src/init $R/init; cp src/udhcpc.sh $R/etc/; chmod 755 $R/init $R/etc/udhcpc.sh $R/viewer $R/bin/busybox
 cp $A/musl/lib/ld-musl-x86_64.so.1 $R/lib/
 for l in libva/usr/lib/libva.so.2 libva/usr/lib/libva-drm.so.2 libdrm/usr/lib/libdrm.so.2 libdrm/usr/lib/libdrm_intel.so.1 libpciaccess/usr/lib/libpciaccess.so.0; do cp -L $A/$l $R/usr/lib/; done
-mkdir -p $R/usr/lib/dri; cp $A/libva-intel-driver/usr/lib/dri/i965_drv_video.so $R/usr/lib/dri/
-cp $A/linux-firmware-i915/lib/firmware/i915/{bxt,glk,kbl,skl}_dmc_* $R/lib/firmware/i915/; cp -L $A/linux-firmware-rtl_nic/lib/firmware/rtl_nic/* $R/lib/firmware/rtl_nic/
+mkdir -p $R/usr/lib/dri; cp $A/libva-intel-driver/usr/lib/dri/i965_drv_video.so $A/intel-media-driver/usr/lib/dri/iHD_drv_video.so $R/usr/lib/dri/                  # Intel up to about 2019, and newer
+for l in intel-gmmlib/usr/lib/libigdgmm.so.12 libstdc++/usr/lib/libstdc++.so.6 libgcc/usr/lib/libgcc_s.so.1; do cp -L $A/$l $R/usr/lib/; done
+gzip -dc $A/linux-lts/lib/modules/$K/kernel/drivers/gpu/drm/i915/i915.ko.gz | strings | grep -oE "^i915/[a-z0-9_.]+\.bin$" | grep -vE "/(dg|bmg|xe)" | sort -u | while read -r f; do [ ! -e $A/linux-firmware-i915/lib/firmware/$f.zst ] || cp -L $A/linux-firmware-i915/lib/firmware/$f.zst $R/lib/firmware/i915/; done
+ cp -L $A/linux-firmware-rtl_nic/lib/firmware/rtl_nic/* $R/lib/firmware/rtl_nic/
 python3 tools/mods.py $A/linux-lts/lib/modules/$K $R/mods
 [ -z "${EXTRA_ROOT:-}" ] || cp -a "$EXTRA_ROOT/." $R/
 find $R -exec touch -h -d @1700000000 {} +
@@ -27,6 +30,6 @@ clang --target=x86_64-unknown-windows -ffreestanding -fshort-wchar -mno-red-zone
 lld-link -brepro -subsystem:efi_application -entry:efi_main -nodefaultlib -out:build/viewer.efi build/stub.o
 [ -n "${NO_RELEASE:-}" ] && { ls -la build/viewer.efi; exit 0; }
 rm -rf release; mkdir -p release/EFI/BOOT release/UVIEW/app
-cp $U/release/EFI/BOOT/BOOTX64.EFI release/EFI/BOOT/; cp build/viewer.efi release/UVIEW/app/current.efi; cp build/viewer.efi release/viewer.efi
+cp $U/release/EFI/BOOT/BOOTX64.EFI release/EFI/BOOT/; cp build/viewer.efi release/UVIEW/app/current.efi; cp build/viewer.efi release/viewer.efi; tools/vhdx.sh release/unifi-viewer.vhdx
 cp $A/versions.txt README.txt release/ 2>/dev/null || true; cp -r $U/licenses release/ 2>/dev/null || true
 ls -la build/viewer build/initrd.xz build/vmlinuz build/viewer.efi
