@@ -2,6 +2,9 @@
 #include "uv.h"
 #include <bearssl.h>
 
+#ifdef UV_LINUX
+#include "../../linux/src/net_linux.c"
+#else
 static EFI_GUID G_TCPSB = EFI_TCP4_SERVICE_BINDING_PROTOCOL, G_TCP = EFI_TCP4_PROTOCOL, G_UDPSB = EFI_UDP4_SERVICE_BINDING_PROTOCOL, G_UDP = EFI_UDP4_PROTOCOL,
     G_CFG2 = {0x5b446ed1, 0xe30b, 0x4faa, {0x87, 0x1a, 0x36, 0x54, 0xec, 0xa3, 0x60, 0x80}};
 typedef struct CFG2 CFG2;
@@ -185,6 +188,8 @@ static void reap(void) {
         if (fired(dying[i].t->xt.CompletionToken.Event) || now_ms() > dying[i].until) { tcp_free(dying[i].t); dying[i].t = 0; }
     }
 }
+#define TCODE(t) (int)((t)->rt.CompletionToken.Status & 255)
+#endif
 
 /* ---- TLS identity: a self-signed RSA-2048 "UI RSA" certificate, rebuilt identically from the stored key ---- */
 static uint8_t keyb[5][128], modn[256], cert_der[1024];
@@ -327,8 +332,8 @@ void conn_poll(Conn *c) {
         if (t->dead && t->ro >= t->rn && !(c->tls && moved)) { 
             char m[80]; br_ssl_session_parameters sp; unsigned suite = 0; if (c->tls == 3) suite = c->t13->suite; else if (c->tls && c->up) { br_ssl_engine_get_session_parameters(c->eng, &sp); suite = sp.cipher_suite; }
             if (!t->open) scpy(m, "no answer", 80);
-            else if (c->tls && !c->up) snprintf(m, 80, "console hung up during TLS (got %u bytes, code %d)", (unsigned)c->got, (int)(t->rt.CompletionToken.Status & 255));
-            else snprintf(m, 80, "console hung up (got %u bytes, code %d, suite %04x)", (unsigned)c->got, (int)(t->rt.CompletionToken.Status & 255), suite);
+            else if (c->tls && !c->up) snprintf(m, 80, "console hung up during TLS (got %u bytes, code %d)", (unsigned)c->got, TCODE(t));
+            else snprintf(m, 80, "console hung up (got %u bytes, code %d, suite %04x)", (unsigned)c->got, TCODE(t), suite);
             conn_fail(c, m); return;
         }
         if (!moved) return;
@@ -350,6 +355,9 @@ void conn_close(Conn *c) { tcp_close(c->t); conn_drop(c); }
 void conn_abort(Conn *c) { tcp_free(c->t); conn_drop(c); }
 const uint8_t *conn_peer(Conn *c) { return c->peer; }
 
+#ifdef UV_LINUX
+#include "../../linux/src/net_linux2.c"
+#else
 struct Listener { EFI_HANDLE h; EFI_TCP4 *t; EFI_TCP4_LISTEN_TOKEN tok; int busy, tls; };
 Listener *net_listen(int port, int tls) {
     Listener *l = calloc(1, sizeof *l);
@@ -413,6 +421,7 @@ void udp_send(const void *d, size_t n, const uint8_t dst[4], int dport) {
     utb = ud->Transmit(ud, &ut) == EFI_SUCCESS;
 }
 void net_poll(void) { nic_check(); if (tcp_sb) reap(); }
+#endif
 
 /* ---- WebSocket client ---- */
 int ws_dial(Ws *w, const uint8_t ip[4], int port, int tls, const char *path, const char *host, const char *headers, const char *pin, char *seen) {

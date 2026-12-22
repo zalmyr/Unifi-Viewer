@@ -1,0 +1,8 @@
+#!/bin/bash
+# clang for Alpine's musl, using the packages in build/alpine as the system root
+R=$(cd "$(dirname "$0")/.." && pwd)/build/sysroot
+B=(clang --target=x86_64-linux-musl --sysroot="$R" -isystem "$R/usr/include" -isystem "$R/usr/include/libdrm")
+for a in "$@"; do case $a in -c|-E|-S|-M|-MM) exec "${B[@]}" "$@" ;; --version|-v|-dumpversion|-dumpmachine) exec "${B[@]}" "$@" ;; esac; done
+G=$(gcc -print-libgcc-file-name)
+exec "${B[@]}" -fuse-ld=lld -nostdlib -no-pie -L"$R/usr/lib" -L"$R/lib" -Wl,-rpath-link,"$R/usr/lib" -Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1 \
+  "$R/usr/lib/crt1.o" "$R/usr/lib/crti.o" "$@" -lc "$G" "$R/usr/lib/crtn.o" -Wno-unused-command-line-argument

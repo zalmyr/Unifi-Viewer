@@ -1,7 +1,12 @@
 /* One small HTTP server for two ports: 8080 (HTTPS) is what Protect talks to for adoption,
  * 80 (plain HTTP) is our own settings page, protected by the PIN shown on the screen. */
 #include "uv.h"
-__asm__(".section .rdata,\"dr\"\n.globl page_html\npage_html:\n.incbin \"web/index.html\"\n.globl page_end\npage_end:\n.byte 0\n.text\n");
+#ifdef UV_LINUX
+#define RO ".section .rodata\n"
+#else
+#define RO ".section .rdata,\"dr\"\n"
+#endif
+__asm__(RO ".globl page_html\npage_html:\n.incbin \"web/index.html\"\n.globl page_end\npage_end:\n.byte 0\n.text\n");
 extern const char page_html[], page_end[];
 
 typedef struct { Conn *c; int mgmt, done; uint64_t t0; } Req;
@@ -86,7 +91,7 @@ static void mgmt(Req *r, const char *method, char *path, const char *hdr_auth, c
 static void status(Req *r) {
     Buf b = {0};
     buf_str(&b, "{\"app\":\"unifi-viewer\",\"version\":\"" APP_VERSION "\",\"name\":"); buf_json(&b, S.name);
-    buf_fmt(&b, ",\"mac\":\"%s\",\"ip\":\"%d.%d.%d.%d\",\"adopted\":%s,\"connected\":%s,\"uptime\":%llu,\"screen\":\"%dx%d\",\"cores\":%d,\"memory_mb\":%d,\"settings_from\":\"%s\",\"quality\":\"%s\",\"show_names\":%s,\"internal\":%s,\"can_update\":%s,\"error\":", S.mac, my_ip[0], my_ip[1], my_ip[2], my_ip[3], S.adopted ? "true" : "false", protect_connected() ? "true" : "false", (unsigned long long)(now_ms() / 1000), SW, SH, ncpu_video, (int)(heap_used() >> 20), store_from, S.quality, S.show_names ? "true" : "false", install_is_internal() ? "true" : "false", via_loader ? "true" : "false");
+    buf_fmt(&b, ",\"mac\":\"%s\",\"ip\":\"%d.%d.%d.%d\",\"adopted\":%s,\"connected\":%s,\"uptime\":%llu,\"screen\":\"%dx%d\",\"cores\":%d,\"memory_mb\":%d,\"settings_from\":\"%s\",\"quality\":\"%s\",\"show_names\":%s,\"internal\":%s,\"can_update\":%s,\"decode\":\"%s\",\"linux\":%s,\"can_go_back\":%s,\"error\":", S.mac, my_ip[0], my_ip[1], my_ip[2], my_ip[3], S.adopted ? "true" : "false", protect_connected() ? "true" : "false", (unsigned long long)(now_ms() / 1000), SW, SH, ncpu_video, (int)(heap_used() >> 20), store_from, S.quality, S.show_names ? "true" : "false", install_is_internal() ? "true" : "false", via_loader ? "true" : "false", S.decode, IS_LINUX ? "true" : "false", update_back(0, 0) ? "true" : "false");
     buf_json(&b, protect_err()); buf_str(&b, ",\"streams\":"); video_status(&b); buf_str(&b, ",\"log\":[");
     for (int i = 0; i < 40; i++) { const char *l = log_line(i); if (!*l) break; if (i) buf_str(&b, ","); buf_json(&b, l); }
     buf_str(&b, "]}"); jbuf(r, &b);
@@ -110,6 +115,7 @@ static void web(Req *r, const char *method, const char *path, const char *pin, c
     if (!pin_ok(r, pin)) return;
     char msg[200] = "";
     if (!strcmp(path, "/api/update")) { int ok = update_apply(body, n, msg, sizeof msg); result(r, ok, msg); if (ok) reboot_in(2500); return; }
+    if (!strcmp(path, "/api/back")) { int ok = update_back(msg, sizeof msg); result(r, ok, msg); if (ok) reboot_in(2500); return; }
     if (!strcmp(path, "/api/reboot")) { result(r, 1, "Restarting"); reboot_in(1500); return; }
     if (!strcmp(path, "/api/forget")) { factory_reset(); result(r, 1, "Forgotten. Adopt it again in Protect."); return; }
     if (!strcmp(path, "/api/drives")) { Buf b = {0}; install_list(&b); jbuf(r, &b); return; }
@@ -118,7 +124,14 @@ static void web(Req *r, const char *method, const char *path, const char *pin, c
     else if (!strcmp(path, "/api/settings")) {
         const char *q = json_str(j, "quality", S.quality); char old[8]; memcpy(old, S.quality, 8);
         if (!strcmp(q, "auto") || !strcmp(q, "low") || !strcmp(q, "medium") || !strcmp(q, "high")) scpy(S.quality, q, 8);
-        S.show_names = json_bool(j, "show_names", S.show_names); store_save();
+        S.show_names = json_bool(j, "show_names", S.show_names);
+#ifdef UV_LINUX
+        const char *d = json_str(j, "decode", S.decode); int again = 0;
+        if (!strcmp(d, "auto") || !strcmp(d, "cpu")) { again = strcmp(d, S.decode) || (!strcmp(d, "auto") && !hw_name()[0]); scpy(S.decode, d, 8); if (again) hw_forget_trouble(); }
+        store_save(); if (again) { result(r, 1, "Saved. Restarting to change how video is decoded."); reboot_in(2000); json_free(j); return; }
+#else
+        store_save();
+#endif
         if (strcmp(old, S.quality)) { char *c; size_t cn; if (store_load_configure(&c, &cn)) { Json *k = json_parse(c, cn); if (k) { video_stop(); video_configure(k); json_free(k); } free(c); } }
         result(r, 1, "Saved");
     } else if (!strcmp(path, "/api/install")) { int ok = install_run(json_str(j, "drive", ""), json_bool(j, "erase", 0), json_str(j, "confirm", ""), msg, sizeof msg); result(r, ok, msg); }

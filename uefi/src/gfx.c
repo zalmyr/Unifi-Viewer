@@ -20,11 +20,20 @@
 #pragma clang diagnostic ignored "-Wunused-function"
 #include "stb_truetype.h"
 #pragma clang diagnostic pop
-__asm__(".section .rdata,\"dr\"\n.balign 16\n.globl font_data\nfont_data:\n.incbin \"assets/Inter-Medium.otf\"\n.text\n");
+#ifdef UV_LINUX
+#define RO ".section .rodata\n"
+#else
+#define RO ".section .rdata,\"dr\"\n"
+#endif
+__asm__(RO ".balign 16\n.globl font_data\nfont_data:\n.incbin \"assets/Inter-Medium.otf\"\n.text\n");
 extern const uint8_t font_data[];
 
 int SW, SH; uint32_t *fb;
 static stbtt_fontinfo font;
+#ifdef UV_LINUX                                                          /* the screen itself is in linux/src/drm.c */
+void gfx_open(void);
+void gfx_init(void) { stbtt_InitFont(&font, font_data, 0); gfx_open(); }
+#else
 /* Every real display output. Firmware may replace these while running (drivers restarting, a TV being switched
  * on), and then the old ones silently stop drawing, so gfx_check() looks again. */
 typedef EFI_GRAPHICS_OUTPUT_PROTOCOL Gop;
@@ -95,6 +104,7 @@ void gfx_flush(int x, int y, int w, int h) {
     x = MAX(x, 0); y = MAX(y, 0); w = MIN(w, SW - x); h = MIN(h, SH - y); if (w <= 0 || h <= 0) return;
     for (int i = 0; i < nout; i++) if (out[i]->Blt(out[i], (EFI_GRAPHICS_OUTPUT_BLT_PIXEL *)fb, EfiBltBufferToVideo, x, y, x, y, w, h, (UINTN)SW * 4) != EFI_SUCCESS) broken = 1;
 }
+#endif
 void gfx_rect(int x, int y, int w, int h, uint32_t c) {
     int x1 = MIN(x + w, SW), y1 = MIN(y + h, SH); x = MAX(x, 0); y = MAX(y, 0);
     for (; y < y1; y++) for (int i = x; i < x1; i++) fb[(size_t)y * SW + i] = c;

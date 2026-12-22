@@ -5,6 +5,11 @@
 #include <libswscale/swscale.h>
 #include <libavutil/log.h>
 #include <libavutil/imgutils.h>
+#ifdef UV_LINUX
+#include <libavutil/hwcontext.h>
+#include <pthread.h>
+#include <unistd.h>
+#endif
 
 typedef struct Pkt { struct Pkt *next; size_t n; int h265, key, gen; uint8_t d[]; } Pkt;
 enum { ST_WAIT, ST_ASK, ST_CONNECT, ST_LIVE };
@@ -16,6 +21,10 @@ typedef struct {
     uint32_t *pic[3]; int pw, ph; volatile int front, ready;            /* front: last finished picture or -1 */
     int reading, used; volatile uint32_t frames, bad; int vw, vh;
     AVCodecContext *av; AVFrame *fr; AVPacket *pk; struct SwsContext *sw; int dgen, dh265;
+#ifdef UV_LINUX
+    HwOut *hw; int nohw, hbad, tbad, onhw;                                    /* the graphics chip decodes unless nohw */
+#endif
+   
     uint32_t drawn, drops, rx; int drawn_st;
 } Tile;
 static Tile T[MAXSLOT]; static int ntile;
@@ -26,14 +35,32 @@ static void lk(volatile int *l) { while (__atomic_exchange_n(l, 1, __ATOMIC_ACQU
 static void ul(volatile int *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
 
 /* ---- decoder side: runs on other CPUs, never calls the firmware ---- */
+#ifdef UV_LINUX
+static void hw_give_up(Tile *t, int why) { if (t->nohw) return; t->nohw = 1; t->tbad = 0; t->need_key = 1; t->dgen = -1; logf_("The graphics chip could not show this camera, the CPU takes over (%d)", why); }
+#endif
 static void convert(Tile *t, AVFrame *f, int gen) {
     /* a 4:3 screen size (some firmware has only 800x600) is stretched wide by the TV, so squeeze the picture to come out right */
-    int wide = SW * 3 == SH * 4, fw = f->width * (wide ? 3 : 1), fh = f->height * (wide ? 4 : 1);
+#ifdef UV_LINUX
+    int wide = SW * 3 == SH * 4 && gfx_firmware(),
+#else
+    int wide = SW * 3 == SH * 4,
+#endif
+        fw = f->width * (wide ? 3 : 1), fh = f->height * (wide ? 4 : 1);
     int W = t->w, H = t->h, w = W, h = (int)((int64_t)W * fh / fw);
     if (h > H) { h = H; w = (int)((int64_t)H * fw / fh); }
     w &= ~1; h &= ~1; if (w < 16 || h < 16) return;
     int x = (W - w) / 2, y = (H - h) / 2, b;
     lk(&t->lock); for (b = 0; b < 3 && (b == t->front || b == t->reading); b++) { } ul(&t->lock);
+    if (t->vw != f->width || t->vh != f->height) for (int i = 0; i < 3; i++) if (i != t->reading) memset(t->pic[i], 0, (size_t)W * H * 4);
+#ifdef UV_LINUX
+    t->onhw = f->format == AV_PIX_FMT_VAAPI;
+    if (t->onhw) {
+        if (hw_picture(&t->hw, f, t->pic[b] + (size_t)y * W + x, W, w, h)) goto done;
+        AVFrame *c = av_frame_alloc(); int ok = c && av_hwframe_transfer_data(c, f, 0) >= 0;    /* decoded there, scaled here */
+        if (ok) { c->width = f->width; c->height = f->height; c->color_range = f->color_range; convert(t, c, gen); t->onhw = 1; t->tbad = 0; } else { t->bad++; if (++t->tbad > 12) hw_give_up(t, 0); }
+        av_frame_free(&c); return;
+    }
+#endif
     enum AVPixelFormat pf = f->format == AV_PIX_FMT_YUVJ420P ? AV_PIX_FMT_YUV420P : f->format;
     int full = f->format == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG;
     struct SwsContext *o = t->sw;
@@ -42,11 +69,16 @@ static void convert(Tile *t, AVFrame *f, int gen) {
     if (t->sw != o || t->vw != f->width || t->vh != f->height) {
         const int *c = sws_getCoefficients(f->height >= 720 ? SWS_CS_ITU709 : SWS_CS_ITU601);
         sws_setColorspaceDetails(t->sw, c, full, c, 1, 0, 1 << 16, 1 << 16);
-        for (int i = 0; i < 3; i++) if (i != t->reading) memset(t->pic[i], 0, (size_t)W * H * 4);
     }
     uint8_t *dst[4] = {(uint8_t *)(t->pic[b] + (size_t)y * W + x)}; int st[4] = {W * 4};
     sws_scale(t->sw, (const uint8_t *const *)f->data, f->linesize, 0, f->height, dst, st);
+#ifdef UV_LINUX
+done:
+#endif
     lk(&t->lock); if (gen == t->gen) t->front = b; t->vw = f->width; t->vh = f->height; t->frames++; ul(&t->lock);
+#ifdef UV_LINUX
+    plat_wake();
+#endif
 }
 static int decode_one(Tile *t) {                                        /* 1 if there was something to do */
     lk(&t->lock);
@@ -59,19 +91,45 @@ static int decode_one(Tile *t) {                                        /* 1 if 
         t->av = avcodec_alloc_context3(avcodec_find_decoder(p->h265 ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264));
         if (!t->fr) t->fr = av_frame_alloc();
         if (!t->pk) t->pk = av_packet_alloc();
-        if (t->av) { t->av->flags |= AV_CODEC_FLAG_LOW_DELAY; t->av->flags2 |= AV_CODEC_FLAG2_FAST; t->av->thread_count = 1; if (avcodec_open2(t->av, 0, 0) < 0) avcodec_free_context(&t->av); }
+        if (t->av) { t->av->flags |= AV_CODEC_FLAG_LOW_DELAY; t->av->flags2 |= AV_CODEC_FLAG2_FAST; t->av->thread_count = 1;
+#ifdef UV_LINUX
+            if (!t->nohw) hw_attach(t->av);
+            t->hbad = 0;
+#endif
+            if (avcodec_open2(t->av, 0, 0) < 0) avcodec_free_context(&t->av); }
         t->dgen = p->gen; t->dh265 = p->h265;
     }
     if (t->av && t->fr && t->pk) {
         t->pk->data = p->d; t->pk->size = (int)p->n;
         t->av->skip_loop_filter = more > 6 ? AVDISCARD_ALL : more > 2 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
-        if (avcodec_send_packet(t->av, t->pk) < 0) t->bad++;
+        int r = avcodec_send_packet(t->av, t->pk); if (r < 0) t->bad++;
+#ifdef UV_LINUX
+        if (r >= 0) t->hbad = 0; else if (!t->nohw && ++t->hbad > 12) hw_give_up(t, r);
+#endif
         while (avcodec_receive_frame(t->av, t->fr) >= 0) { if (p->gen == t->gen && more < 4) convert(t, t->fr, p->gen); else if (p->gen == t->gen) t->frames++; av_frame_unref(t->fr); }
     }
     free(p);
     return 1;
 }
-static volatile uint32_t beat[64]; static int wdone[64];
+static volatile uint32_t beat[64];
+#ifndef UV_LINUX
+static int wdone[64];
+#endif
+#ifdef UV_LINUX
+static void *worker(void *a) {
+    int me = (int)(uintptr_t)a;
+    for (;;) { int did = 0; for (int i = me; i < MAXSLOT; i += ncpu_video) did |= decode_one(&T[i]); __atomic_fetch_add(&beat[me], 1, __ATOMIC_RELAXED); if (!did) usleep(2000); }
+}
+void video_init(int cores) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN); pthread_attr_t at; pthread_t th; int hw;
+    av_log_set_level(AV_LOG_QUIET);
+    hw = graphics_ok && strcmp(S.decode, "cpu") && hw_init();
+    for (int i = 0; i < MAXSLOT; i++) { T[i].front = T[i].reading = -1; T[i].nohw = !hw; }
+    ncpu_video = (int)MIN(MAX(n, 1), MAXSLOT); pthread_attr_init(&at); pthread_attr_setstacksize(&at, 4u << 20);
+    for (int i = 0; i < ncpu_video; i++) if (pthread_create(&th, &at, worker, (void *)(uintptr_t)i)) { logf_("Could not start the video threads"); reboot_in(3000); return; }
+    logf_("%d CPU core(s); %s decodes", ncpu_video, hw ? "the graphics chip" : "the CPU");
+}
+#else
 /* FFmpeg needs far more stack than the firmware gives a CPU */
 static void on_stack(void (*fn)(void *), void *arg, void *top) {
     __asm__ volatile("movq %%rsp, %%rbx\n\tmovq %2, %%rsp\n\tsubq $64, %%rsp\n\tmovq %1, %%rcx\n\tcall *%0\n\tmovq %%rbx, %%rsp"
@@ -135,11 +193,16 @@ void video_init(int cores) {
     if (ok != want) { logf_("Not all CPU cores started; restarting"); if (ok) { reboot_in(3000); } ncpu_video = 0; return; }
     logf_("%d CPU core(s) for video", ncpu_video);
 }
+#endif
 int video_healthy(void) {                                               /* 0 if a decoder CPU has stopped while it has work */
     static uint32_t last[64]; static uint64_t since[64];
     for (int i = 0; i < ncpu_video; i++) {
         if (beat[i] != last[i] || !since[i]) { last[i] = beat[i]; since[i] = now_ms(); }
+#ifdef UV_LINUX
+        else if (now_ms() - since[i] > 20000) { hw_stuck(); return 0; }
+#else
         else if (now_ms() - since[i] > 20000) return 0;
+#endif
     }
     return 1;
 }
@@ -335,7 +398,9 @@ void video_poll(void) {
             else if (t->frames && t->st == ST_LIVE && t->last_video > t->ws.t0 + 1) { if (t->tries || good_way != t->way) logf_("%s: video is arriving (%s)", cams[t->cam].name, way[t->way].name); good_way = t->way; t->tries = 0; t->err[0] = 0; }
         }
     }
+#ifndef UV_LINUX
     if (!ncpu_video && ntile) on_stack(solo, 0, stacks[63] + STK);
+#endif
 }
 
 /* ---- drawing ---- */
@@ -370,7 +435,11 @@ void video_status(Buf *b) {
     for (int i = 0; i < ntile; i++) {
         Tile *t = &T[i]; if (i) buf_str(b, ",");
         buf_str(b, "{\"name\":"); buf_json(b, cams[t->cam].name); buf_fmt(b, ",\"status\":\"%s\",\"channel\":%d,\"codec\":\"%s\",\"width\":%d,\"height\":%d,\"received\":%u,\"shown\":%u,\"errors\":%u,\"skips\":%u,\"queue\":%d,\"error\":", nm[t->st], t->ch, t->dh265 ? "h265" : "h264", t->vw, t->vh, t->rx, t->frames, t->bad, t->drops, t->qn);
-        buf_json(b, t->err); buf_str(b, "}");
+        buf_json(b, t->err);
+#ifdef UV_LINUX
+        buf_fmt(b, ",\"hardware\":%s", t->onhw ? "true" : "false");
+#endif
+        buf_str(b, "}");
     }
     buf_str(b, "]");
 }

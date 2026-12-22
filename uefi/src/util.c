@@ -247,8 +247,12 @@ int inflate_zlib(const uint8_t *in, size_t n, Buf *out, size_t max) {
 
 /* ---- random ---- */
 static br_hmac_drbg_context drbg;
-typedef struct { EFI_STATUS (EFIAPI *GetInfo)(void *, UINTN *, EFI_GUID *); EFI_STATUS (EFIAPI *GetRNG)(void *, EFI_GUID *, UINTN, UINT8 *); } RNGP;
 static uint64_t tsc(void) { uint32_t a, d; __asm__ volatile("rdtsc" : "=a"(a), "=d"(d)); return (uint64_t)d << 32 | a; }
+#ifdef UV_LINUX
+#include <sys/random.h>
+void rnd_init(void) { uint8_t s[64]; size_t n = 0; while (n < sizeof s) { ssize_t k = getrandom(s + n, sizeof s - n, 0); if (k > 0) n += (size_t)k; } br_hmac_drbg_init(&drbg, &br_sha256_vtable, s, sizeof s); memset(s, 0, sizeof s); }
+#else
+typedef struct { EFI_STATUS (EFIAPI *GetInfo)(void *, UINTN *, EFI_GUID *); EFI_STATUS (EFIAPI *GetRNG)(void *, EFI_GUID *, UINTN, UINT8 *); } RNGP;
 void rnd_init(void) {
     static EFI_GUID g = {0x3152bca5, 0xeade, 0x433d, {0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44}};
     struct { uint8_t fw[32]; uint64_t hw[8], jit[64]; EFI_TIME t; } s; memset(&s, 0, sizeof s);
@@ -261,6 +265,7 @@ void rnd_init(void) {
     br_hmac_drbg_init(&drbg, &br_sha256_vtable, &s, sizeof s);
     memset(&s, 0, sizeof s);
 }
+#endif
 void rnd(void *out, size_t n) { uint64_t t = tsc(); br_hmac_drbg_update(&drbg, &t, sizeof t); br_hmac_drbg_generate(&drbg, out, n); }
 void uuid_new(char o[37]) {
     uint8_t u[16]; char h[33]; rnd(u, 16); u[6] = (u[6] & 15) | 0x40; u[8] = (u[8] & 63) | 0x80; hex_enc(u, 16, h);

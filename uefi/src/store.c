@@ -6,15 +6,33 @@
 #include "uv.h"
 #define SDIR UVDIR L"state\\"
 Store S; const char *store_from = "new";
+#ifdef UV_LINUX
+/* That variable can only be reached before Linux starts, so linux/src/stub.c hands it over in memory, and copies newer settings into it at the next start. */
+static int nv_get(char **o, size_t *n) { return file_read("/uvboot", L"\\nv.json", o, n); }
+static void nv_set(const char *d, size_t n) { }
+#else
 static EFI_GUID G_UV = {0x7c1f3f0a, 0x5d3e, 0x4b53, {0x9a, 0x61, 0x5e, 0x0d, 0x27, 0xb4, 0x88, 0x11}};
 static CHAR16 VAR[] = L"UnifiViewerState";
+static int nv_get(char **o, size_t *n) {
+    UINTN sz = 0; if (RS->GetVariable(VAR, &G_UV, 0, &sz, 0) != EFI_BUFFER_TOO_SMALL || !(*o = malloc(sz + 1))) return 0;
+    if (RS->GetVariable(VAR, &G_UV, 0, &sz, *o) != EFI_SUCCESS) return 0;
+    *n = sz; (*o)[sz] = 0; return 1;
+}
+static char *last_nv;                                                  /* don't wear the flash with identical writes */
+static void nv_set(const char *d, size_t n) {
+    if (last_nv && !strcmp(last_nv, d)) return;
+    EFI_STATUS st = RS->SetVariable(VAR, &G_UV, EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS, n, (void *)d);
+    if (st != EFI_SUCCESS) logf_("The firmware refused the backup copy of the settings (%x)", (unsigned)st);
+    free(last_nv); if ((last_nv = malloc(n + 1))) memcpy(last_nv, d, n + 1);
+}
+#endif
 
 static void defaults(void) {
     char *k = S.preferences; free(k);
     memset(&S, 0, sizeof S);
     scpy(S.username, "ubnt", 64); scpy(S.password, "ubnt", 128); scpy(S.protocol, "wss", 8); scpy(S.nvr, "UNKNOWN", 64);
     scpy(S.stream_protocol, "wss", 8); S.stream_port = 7446; S.volume = 50; scpy(S.name, "UP Viewport", 96);
-    scpy(S.quality, "auto", 8); S.show_names = 1;
+    scpy(S.quality, "auto", 8); scpy(S.decode, "auto", 8); S.show_names = 1;
 }
 static void mac_from_hw(void) {                                        /* same PC -> same device, even with nothing saved */
     uint8_t m[6] = {0x74, 0x83, 0xC2};
@@ -23,7 +41,7 @@ static void mac_from_hw(void) {                                        /* same P
 }
 static void fresh_identity(void) { uuid_new(S.anonymous_id); uuid_new(S.player_id); uint8_t r[4]; rnd(r, 4); snprintf(S.pin, 8, "%06u", (*(uint32_t *)r) % 1000000); }
 
-#define STRS(X) X(mac) X(anonymous_id) X(player_id) X(username) X(password) X(token) X(protocol) X(nvr) X(console_id) X(fingerprint) X(stream_protocol) X(name) X(last_update_id) X(adopted_from) X(pin) X(quality) X(key_hex) X(hw)
+#define STRS(X) X(mac) X(anonymous_id) X(player_id) X(username) X(password) X(token) X(protocol) X(nvr) X(console_id) X(fingerprint) X(stream_protocol) X(name) X(last_update_id) X(adopted_from) X(pin) X(quality) X(decode) X(key_hex) X(hw)
 #define NUMS(X) X(rotated) X(adopted) X(stream_port) X(volume) X(show_names) X(gen)
 static int load(const char *t, size_t n) {
     Json *j = json_parse(t, n);
@@ -58,7 +76,6 @@ static void dump(Buf *b, int prefs) {
 }
 static int gen_of(const char *t, size_t n, char hw[13]) { Json *j = json_parse(t, n); int g = j && strlen(json_str(j, "mac", "")) == 12 ? (int)json_num(j, "gen", 0) : -1; scpy(hw, json_str(j, "hw", ""), 13); json_free(j); return g; }
 
-static char *last_nv;                                                  /* don't wear the flash with identical writes */
 void store_save(void) {
     S.gen++;
     Buf b = {0}; dump(&b, 1);
@@ -69,11 +86,7 @@ void store_save(void) {
         if (!file_write(boot_root, SDIR L"state.json", b.p, b.n)) logf_("Could not save the settings to the drive");
     }
     buf_free(&b); dump(&b, 0);
-    if (!b.oom && (!last_nv || strcmp(last_nv, b.p))) {
-        EFI_STATUS st = RS->SetVariable(VAR, &G_UV, EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS, b.n, b.p);
-        if (st != EFI_SUCCESS) logf_("The firmware refused the backup copy of the settings (%x)", (unsigned)st);
-        free(last_nv); last_nv = b.p; b.p = 0;
-    }
+    if (!b.oom) nv_set(b.p, b.n);
     buf_free(&b);
 }
 void store_load(void) {
@@ -81,8 +94,7 @@ void store_load(void) {
     static const char *nm[3] = {"drive", "drive backup", "firmware memory"};
     file_read(boot_root, SDIR L"state.json", &t[0], &n[0]);
     file_read(boot_root, SDIR L"state.bak", &t[1], &n[1]);
-    UINTN sz = 0; EFI_GUID gg = G_UV;
-    if (RS->GetVariable(VAR, &gg, 0, &sz, 0) == EFI_BUFFER_TOO_SMALL && (t[2] = malloc(sz + 1))) { if (RS->GetVariable(VAR, &gg, 0, &sz, t[2]) == EFI_SUCCESS) { n[2] = sz; t[2][sz] = 0; } }
+    nv_get(&t[2], &n[2]);
     int best = -1;
     for (int i = 0; i < 3; i++) if (t[i]) g[i] = gen_of(t[i], n[i], hw[i]);
     /* a stick that came from another PC must not replace this PC's own identity */
@@ -98,7 +110,7 @@ void store_load(void) {
 void store_reset(void) {                                               /* keeps who we are, drops who adopted us */
     Store o = S; S.preferences = 0; defaults();
     memcpy(S.mac, o.mac, 13); memcpy(S.anonymous_id, o.anonymous_id, 37); memcpy(S.player_id, o.player_id, 37); memcpy(S.hw, o.hw, 13);
-    memcpy(S.key_hex, o.key_hex, sizeof S.key_hex); memcpy(S.pin, o.pin, 8); memcpy(S.quality, o.quality, 8); S.show_names = o.show_names; S.gen = o.gen;
+    memcpy(S.key_hex, o.key_hex, sizeof S.key_hex); memcpy(S.pin, o.pin, 8); memcpy(S.quality, o.quality, 8); memcpy(S.decode, o.decode, 8); S.show_names = o.show_names; S.gen = o.gen;
     free(o.preferences);
     file_delete(boot_root, SDIR L"configure.json");
     store_save();

@@ -1,10 +1,19 @@
 #include "uv.h"
 #include <stdarg.h>
-EFI_SYSTEM_TABLE *ST; EFI_BOOT_SERVICES *BS; EFI_RUNTIME_SERVICES *RS; EFI_HANDLE IMG, boot_dev; EFI_FILE_HANDLE boot_root; int via_loader;
-static uint64_t tsc0, tsc_ms = 1; static int64_t epoch0; static uint64_t reboot_at;
+EFI_FILE_HANDLE boot_root; int via_loader;
+static int64_t epoch0; static uint64_t reboot_at;
+#ifdef UV_LINUX
+#include <time.h>
+uint64_t now_ms(void) { static uint64_t base; struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); uint64_t n = (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000; if (!base) base = n; return n - base; }
+#define UP now_ms()
+#else
+EFI_SYSTEM_TABLE *ST; EFI_BOOT_SERVICES *BS; EFI_RUNTIME_SERVICES *RS; EFI_HANDLE IMG, boot_dev;
+static uint64_t tsc0, tsc_ms = 1;
+#define UP (tsc0 ? now_ms() : 0)
 
 static uint64_t tsc(void) { uint32_t a, d; __asm__ volatile("rdtsc" : "=a"(a), "=d"(d)); return (uint64_t)d << 32 | a; }
 uint64_t now_ms(void) { return (tsc() - tsc0) / tsc_ms; }
+#endif
 uint64_t port_ms(void) { return now_ms(); }
 uint64_t epoch_ms(void) { return epoch0 + now_ms(); }
 void epoch_set(uint64_t ms) { epoch0 = (int64_t)(ms - now_ms()); }
@@ -14,7 +23,7 @@ void reboot_in(int ms) { reboot_at = now_ms() + ms; }
 static char lg[64][160]; static int ln; static volatile int llk;
 void logf_(const char *f, ...) {
     while (__atomic_exchange_n(&llk, 1, __ATOMIC_ACQUIRE)) __builtin_ia32_pause();
-    char *o = lg[ln++ % 64]; uint64_t s = tsc0 ? now_ms() / 1000 : 0; int n = snprintf(o, 160, "%02d:%02d:%02d ", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60));
+    char *o = lg[ln++ % 64]; uint64_t s = UP / 1000; int n = snprintf(o, 160, "%02d:%02d:%02d ", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60));
     va_list a; va_start(a, f); vsnprintf(o + n, 160 - n, f, a); va_end(a);
 #ifdef DEBUG_SERIAL
     for (const char *p = o; ; p++) { uint8_t c = *p ? *p : '\n', st; do __asm__ volatile("inb %w1, %0" : "=a"(st) : "Nd"((uint16_t)0x3FD)); while (!(st & 32)); __asm__ volatile("outb %0, %w1" :: "a"(c), "Nd"((uint16_t)0x3F8)); if (!*p) break; }
@@ -23,6 +32,7 @@ void logf_(const char *f, ...) {
 }
 const char *log_line(int b) { return b < 64 && b < ln ? lg[(ln - 1 - b) % 64] : ""; }
 
+#ifndef UV_LINUX
 /* ---- files ---- */
 EFI_FILE_HANDLE open_root(EFI_HANDLE dev) { static EFI_GUID g = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID; EFI_FILE_IO_INTERFACE *s = 0; EFI_FILE_HANDLE r = 0; if (BS->HandleProtocol(dev, &g, (void **)&s) != EFI_SUCCESS || s->OpenVolume(s, &r) != EFI_SUCCESS) return 0; return r; }
 int file_read(EFI_FILE_HANDLE root, const CHAR16 *path, char **out, size_t *len) {
@@ -44,6 +54,7 @@ int file_write(EFI_FILE_HANDLE root, const CHAR16 *p, const void *d, size_t n) {
     if (f->Flush(f) != EFI_SUCCESS) s = EFI_DEVICE_ERROR;
     f->Close(f); return s == EFI_SUCCESS && o == n;
 }
+#endif
 /* The log on the stick shows where a PC got stuck even when nothing is on the screen. The start before this one is in log-old.txt. */
 void log_save(int now) {
     static int saved; static uint64_t next; int n = ln;
@@ -74,7 +85,7 @@ static void draw_status(void) {
     if (S.mac[0]) k = snprintf(b, 200, "MAC %.2s:%.2s:%.2s:%.2s:%.2s:%.2s    ", S.mac, S.mac + 2, S.mac + 4, S.mac + 6, S.mac + 8, S.mac + 10);
     snprintf(b + k, 200 - k, "Version " APP_VERSION "    Running %d:%02d:%02d", up / 3600, up / 60 % 60, up % 60); line(&y, u, 0x7d8796, b);
     for (int i = 5; i >= 0; i--) gfx_text(u, SH - u - i * u, u * 2 / 3, 0x5d6776, log_line(i));   /* so a photo of the screen is enough to see what is wrong */
-    gfx_flush(0, 0, SW, SH);
+    gfx_flush(0, 0, SW, SH); gfx_present();
 }
 void stage(const char *what) { starting = what; if (what) { logf_("%s", what); log_save(1); draw_status(); } }
 static void draw_info(void) {
@@ -86,24 +97,31 @@ static void draw_info(void) {
     gfx_flush(x, y, w, h);
 }
 
+static int guard; static void run(void);
 #define GUARD UVDIR L"starting.txt"
+#ifdef UV_LINUX
+#include "../../linux/src/start.c"
+#else
+static void plat_dog(void) { BS->SetWatchdogTimer(120, 0x10000, 0, 0); }
+static void plat_reboot(void) { RS->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, 0); }
+static void plat_idle(void) { BS->Stall(200); }
+static int plat_key(void) { EFI_INPUT_KEY k; return ST->ConIn && ST->ConIn->ReadKeyStroke(ST->ConIn, &k) == EFI_SUCCESS ? k.UnicodeChar : 0; }
+static void kernel_log(void) { }
+#endif
 static int guard;                                                       /* 1: remove the marker once we have been up for a while; 2: keep it */
 static void run(void) {
     uint64_t dog = 0, tick = 0, info_until = 0, look = 0, start = now_ms(); int confirmed = 0, first = 1, force = 1, was = -1;
     for (;;) {
         uint64_t n = now_ms();
-        if (n >= dog) { if (video_healthy()) BS->SetWatchdogTimer(120, 0x10000, 0, 0); else { logf_("A video core stopped; restarting"); reboot_in(0); } dog = n + 5000; }
-        if (reboot_at && n >= reboot_at) RS->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, 0);
+        if (n >= dog) { if (video_healthy()) plat_dog(); else { logf_("A video core stopped; restarting"); reboot_in(0); } dog = n + 5000; }
+        if (reboot_at && n >= reboot_at) plat_reboot();
         if (!confirmed && n - start > 180000) { confirmed = 1; update_confirm(); }
-        if (guard && n - start > 10000) { if (guard == 1) file_delete(boot_root, GUARD); guard = 0; gpu_ok(); }
+        if (guard && n - start > 10000) { if (guard == 1) file_delete(boot_root, GUARD); guard = 0; gpu_ok(); kernel_log(); }
 #define STEP(s, f) if (first) stage("Starting: " s); f();
         STEP("network", net_poll) STEP("Protect", protect_poll) STEP("settings page", web_poll) STEP("cameras", video_poll)
         if (first) { first = 0; starting = 0; logf_("Started"); log_save(1); }
         if (n >= look) { look = n + 2000; if (gfx_check()) force = 1; }
-        EFI_INPUT_KEY k;
-        if (ST->ConIn && ST->ConIn->ReadKeyStroke(ST->ConIn, &k) == EFI_SUCCESS) {
-            if (k.UnicodeChar == 'i' || k.UnicodeChar == 'I') { info_until = info_until ? 0 : n + 60000; force = 1; }
-        }
+        int key = plat_key(); if (key == 'i' || key == 'I') { info_until = info_until ? 0 : n + 60000; force = 1; }
         if (info_until && n > info_until) { info_until = 0; force = 1; }
         int show = info_until != 0, mode = video_slots() ? 1 : 0;
         if (mode != was) { was = mode; force = 1; }
@@ -111,9 +129,10 @@ static void run(void) {
         else if (mode) { if (force) { gfx_rect(0, 0, SW, SH, 0); gfx_flush(0, 0, SW, SH); } video_draw(force); }
         else if (force || n > tick) { tick = n + 1000; draw_status(); }
         force = 0; log_save(0);
-        BS->Stall(200);
+        gfx_present(); plat_idle();
     }
 }
+#ifndef UV_LINUX
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
     IMG = img; ST = st; BS = st->BootServices; RS = st->RuntimeServices;
     BS->SetWatchdogTimer(120, 0x10000, 0, 0);
@@ -165,3 +184,4 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
     run();
     return EFI_SUCCESS;
 }
+#endif

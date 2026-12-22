@@ -1,14 +1,24 @@
-/* UniFi Viewer for UEFI: shared declarations. No OS underneath; everything on the
+/* UniFi Viewer: shared declarations. The same sources also build for a small Linux (UV_LINUX, see ../../linux).
+ * For UEFI there is no OS underneath; everything on the
  * main CPU is polled from one loop, and only video decoding runs on the other CPUs. */
 #pragma once
+#ifndef UV_LINUX
 #include <efi.h>
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <strings.h>
 #include <stdlib.h>
 #include <stdio.h>
+#ifdef UV_LINUX
+#include "../../linux/src/plat.h"
+#define IS_LINUX 1
+#else
+#define IS_LINUX 0
 #include "../libc/libc_port.h"
+#define gfx_present() ((void)0)
+#endif
 
 #ifndef APP_VERSION
 #define APP_VERSION "0.1.0"
@@ -18,10 +28,13 @@
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 
 /* ---- main.c ---- */
+#ifndef UV_LINUX
 extern EFI_SYSTEM_TABLE *ST;
 extern EFI_BOOT_SERVICES *BS;
 extern EFI_RUNTIME_SERVICES *RS;
 extern EFI_HANDLE IMG, boot_dev;
+EFI_FILE_HANDLE open_root(EFI_HANDLE dev);
+#endif
 extern EFI_FILE_HANDLE boot_root;
 extern int via_loader;
 uint64_t now_ms(void);            /* since start */
@@ -33,7 +46,6 @@ void reboot_in(int ms);
 void log_save(int now);                                                 /* \UVIEW\log.txt on the boot drive */
 void stage(const char *what);                                          /* shown on screen while starting */
 void factory_reset(void);
-EFI_FILE_HANDLE open_root(EFI_HANDLE dev);
 int file_read(EFI_FILE_HANDLE root, const CHAR16 *path, char **out, size_t *len);   /* NUL-terminated, free() */
 int file_write(EFI_FILE_HANDLE root, const CHAR16 *path, const void *data, size_t len);
 void file_delete(EFI_FILE_HANDLE root, const CHAR16 *path);
@@ -115,7 +127,7 @@ typedef struct {
         console_id[64], fingerprint[65], stream_protocol[8], name[96], last_update_id[64], hosts[8][80], adopted_from[16];
     int nhosts, rotated, adopted, stream_port, volume;
     char *preferences;                                                  /* raw JSON */
-    char pin[8], quality[8]; int show_names;                            /* our own settings */
+    char pin[8], quality[8], decode[8]; int show_names;                            /* our own settings */
     char key_hex[1400];                                                 /* p q dp dq iq, 128 bytes each */
     char hw[13]; uint32_t gen;
 } Store;
@@ -179,6 +191,7 @@ void gfx_flush(int x, int y, int w, int h);
 void web_poll(void);
 void install_list(Buf *b);
 int install_run(const char *id, int erase, const char *confirm, char *msg, size_t cap);
+int update_back(char *msg, size_t cap);                                  /* the version before this one */
 int update_apply(const char *data, size_t n, char *msg, size_t cap);
 void update_confirm(void);
 int install_is_internal(void);

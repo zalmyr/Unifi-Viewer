@@ -1,5 +1,7 @@
 # UniFi Viewer without an operating system
 
+> There is also a version with a [small Linux](../linux) inside, which decodes video on Intel graphics. Both update to each other.
+
 The Viewport as a UEFI application: the PC powers on straight into the cameras. Same approach as ZmanimScreen. Copying, installing, updating and what is kept: [README.txt](README.txt).
 
 The files to copy are in [`release/`](release).

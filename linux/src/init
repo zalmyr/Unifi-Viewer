@@ -1,0 +1,20 @@
+#!/bin/busybox sh
+# Starts the drivers, then the viewer, and keeps it running. Everything lives in memory; only the \UVIEW folder on the drive is written.
+/bin/busybox mkdir -p /proc /sys /dev /run /tmp /etc
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+echo /lib/firmware > /sys/module/firmware_class/parameters/path 2>/dev/null
+while read -r m; do insmod "/mods/$m" 2>/dev/null || echo "module $m did not load" > /dev/kmsg; done < /mods/order
+mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null
+ifconfig lo 127.0.0.1 up
+code=0; fails=0
+while :; do
+  started=$(cut -d. -f1 /proc/uptime)
+  /viewer "$code" >/dev/kmsg 2>&1; code=$?
+  killall udhcpc 2>/dev/null
+  if [ "$code" = 42 ]; then code=0; continue; fi
+  if [ $(($(cut -d. -f1 /proc/uptime) - started)) -gt 300 ]; then fails=0; fi
+  fails=$((fails + 1)); [ $fails -ge 5 ] && { sync; reboot -f; }
+  sleep 1
+done
