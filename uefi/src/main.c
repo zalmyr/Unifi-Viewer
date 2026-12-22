@@ -49,20 +49,24 @@ void factory_reset(void) { logf_("Forgetting the adoption"); video_stop(); store
 /* ---- screens ---- */
 static void line(int *y, int px, uint32_t c, const char *s) { gfx_text((SW - gfx_text_w(px, s)) / 2, *y, px, c, s); *y += px * 17 / 10; }
 static void info_line(char *b, size_t n) { snprintf(b, n, "Settings page: http://%d.%d.%d.%d    PIN: %s", my_ip[0], my_ip[1], my_ip[2], my_ip[3], S.pin); }
+static const char *starting;
 static void draw_status(void) {
     int u = SH / 36, y = SH * 3 / 10; char b[200];
     gfx_rect(0, 0, SW, SH, 0x14171c);
     line(&y, u * 3, 0xffffff, "UniFi Viewer"); y += u;
-    const char *h = !net_up ? "Waiting for the network. Check the cable." : !S.adopted && !S.nhosts ? "Ready to adopt" : !S.adopted ? "Adopting" : !protect_connected() ? "Connecting to Protect" : "Connected. Add cameras to this Viewport in Protect.";
+    const char *h = starting ? starting : !net_up ? "Waiting for the network. Check the cable." : !S.adopted && !S.nhosts ? "Ready to adopt" : !S.adopted ? "Adopting" : !protect_connected() ? "Connecting to Protect" : "Connected. Add cameras to this Viewport in Protect.";
     line(&y, u * 3 / 2, 0x4c9bff, h);
     if (net_up && !S.adopted && !S.nhosts) line(&y, u, 0xc4ccd8, "In UniFi Protect, open UniFi Devices and adopt \"UP Viewport\".");
     if (net_up && protect_err()[0] && !protect_connected()) { snprintf(b, 200, "Last problem: %s", protect_err()); line(&y, u, 0xe0a050, b); }
     y += u;
     if (net_up) { info_line(b, 200); line(&y, u, 0xc4ccd8, b); }
-    snprintf(b, 200, "MAC %.2s:%.2s:%.2s:%.2s:%.2s:%.2s    Version " APP_VERSION, S.mac, S.mac + 2, S.mac + 4, S.mac + 6, S.mac + 8, S.mac + 10); line(&y, u, 0x7d8796, b);
+    int up = (int)(now_ms() / 1000), k = 0; b[0] = 0;
+    if (S.mac[0]) k = snprintf(b, 200, "MAC %.2s:%.2s:%.2s:%.2s:%.2s:%.2s    ", S.mac, S.mac + 2, S.mac + 4, S.mac + 6, S.mac + 8, S.mac + 10);
+    snprintf(b + k, 200 - k, "Version " APP_VERSION "    Running %d:%02d:%02d", up / 3600, up / 60 % 60, up % 60); line(&y, u, 0x7d8796, b);
     for (int i = 5; i >= 0; i--) gfx_text(u, SH - u - i * u, u * 2 / 3, 0x5d6776, log_line(i));   /* so a photo of the screen is enough to see what is wrong */
     gfx_flush(0, 0, SW, SH);
 }
+void stage(const char *what) { starting = what; if (what) draw_status(); }
 static void draw_info(void) {
     int u = MAX(12, SH / 50), w = SW * 3 / 4, h = u * 18, x = (SW - w) / 2, y = (SH - h) / 2, t = y + u * 2; char b[200];
     gfx_rect(x, y, w, h, 0x1c2129);
@@ -72,14 +76,19 @@ static void draw_info(void) {
     gfx_flush(x, y, w, h);
 }
 
+#define GUARD UVDIR L"starting.txt"
+static int guard;                                                       /* 1: remove the marker once we have been up for a while */
 static void run(void) {
-    uint64_t dog = 0, tick = 0, info_until = 0, look = 0, start = now_ms(); int confirmed = 0, force = 1, was = -1;
+    uint64_t dog = 0, tick = 0, info_until = 0, look = 0, start = now_ms(); int confirmed = 0, first = 1, force = 1, was = -1;
     for (;;) {
         uint64_t n = now_ms();
         if (n >= dog) { if (video_healthy()) BS->SetWatchdogTimer(120, 0x10000, 0, 0); else { logf_("A video core stopped; restarting"); reboot_in(0); } dog = n + 5000; }
         if (reboot_at && n >= reboot_at) RS->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, 0);
         if (!confirmed && n - start > 180000) { confirmed = 1; update_confirm(); }
-        net_poll(); protect_poll(); web_poll(); video_poll();
+        if (guard && n - start > 10000) { guard = 0; file_delete(boot_root, GUARD); }
+#define STEP(s, f) if (first) stage("Starting: " s); f();
+        STEP("network", net_poll) STEP("Protect", protect_poll) STEP("settings page", web_poll) STEP("cameras", video_poll)
+        if (first) { first = 0; starting = 0; }
         if (n >= look) { look = n + 2000; if (gfx_check()) force = 1; }
         EFI_INPUT_KEY k;
         if (ST->ConIn && ST->ConIn->ReadKeyStroke(ST->ConIn, &k) == EFI_SUCCESS) {
@@ -125,7 +134,17 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
     /* fast-boot firmware may not have started the network drivers */
     EFI_HANDLE *hs = 0; UINTN hn = 0; if (BS->LocateHandleBuffer(AllHandles, 0, 0, &hn, &hs) == EFI_SUCCESS) { for (UINTN i = 0; i < hn; i++) BS->ConnectController(hs[i], 0, 0, TRUE); BS->FreePool(hs); }
     gfx_check(); draw_status();                                         /* that may have replaced the display driver too */
-    rnd_init(); net_init(); net_poll(); store_load(); tls_identity(); video_init();
+    stage("Starting: random numbers"); rnd_init();
+    stage("Starting: network"); net_init(); net_poll();
+    stage("Starting: settings"); store_load();
+    stage("Starting: security key"); tls_identity();
+    /* if starting the other CPUs hangs, the watchdog restarts the PC, and the marker makes the next start do without them */
+    stage("Starting: video"); int cores = 1; char *gt; size_t gn;
+    if (file_read(boot_root, GUARD, &gt, &gn)) { if (!strcmp(gt, APP_VERSION)) cores = 0; free(gt); }
+    if (cores) guard = file_write(boot_root, GUARD, APP_VERSION, strlen(APP_VERSION));
+    BS->SetWatchdogTimer(45, 0x10000, 0, 0);
+    video_init(cores);
+    stage("Starting: saved cameras");
     if (S.adopted) { char *c; size_t n; if (store_load_configure(&c, &n)) { Json *j = json_parse(c, n); if (j) { video_configure(j); json_free(j); } free(c); } }
     run();
     return EFI_SUCCESS;

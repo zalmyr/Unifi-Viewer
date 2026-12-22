@@ -48,11 +48,29 @@ static int best_mode(Gop *g, long *score, int *bw, int *bh) {           /* once 
         long w = m->HorizontalResolution, h = m->VerticalResolution, s = w * h;
         if (!s) continue;
         if (SW) { if (w < SW || h < SH) continue; s = 1000000000 - s; }
-        else if (w > 1920 || h > 1200) s = 1000000000 / s;              /* up to 1080p first; more only costs CPU */
+        else if (w > 1920 || h > 1200) s = 900000 - s / 1000;           /* 720p to 1080p first; more costs CPU, but beats 800x600 */
         else if (w * 9 == h * 16) s += 500000;                          /* prefer the TV's shape */
         if (s > *score) { *score = s; best = (int)i; *bw = (int)w; *bh = (int)h; }
     }
     return best;
+}
+/* What the CPU really does with screen memory after the request below: 0 uncached, 1 write-combining, 4/5/6 cached. */
+static uint64_t msr(uint32_t i) { uint32_t a, d; __asm__ volatile("rdmsr" : "=a"(a), "=d"(d) : "c"(i)); return (uint64_t)d << 32 | a; }
+static int mem_type(uint64_t p) {
+    uint32_t a = 1, b, c, d; __asm__("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d)); if (!(d >> 12 & 1)) return -1;
+    uint64_t def = msr(0x2FF); int n = (int)(msr(0xFE) & 255), t = -1;
+    if (!(def >> 11 & 1)) return 0;
+    for (int i = 0; i < n; i++) { uint64_t bs = msr(0x200 + i * 2), mk = msr(0x201 + i * 2); if ((mk >> 11 & 1) && ((p ^ bs) & mk & ~0xFFFull) == 0) { int k = bs & 255; t = t < 0 || k == 0 ? k : t == 0 ? 0 : MIN(t, k); } }
+    return t < 0 ? (int)(def & 255) : t;
+}
+/* Some firmware makes screen memory cached instead of write-combining, and then a picture can stay in the
+ * CPU's cache and never show. Pushing it out costs little and is harmless when it was not needed. */
+static int push;
+static void push_out(Gop *g, int x, int y, int w, int h) {
+    EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *m = g->Mode; size_t st = (size_t)m->Info->PixelsPerScanLine * 4;
+    if (!m->FrameBufferBase || m->Info->PixelFormat == PixelBltOnly || (y + h) * st > m->FrameBufferSize) return;
+    for (; h--; y++) { uintptr_t p = (uintptr_t)m->FrameBufferBase + y * st + (size_t)x * 4, e = p + (size_t)w * 4; for (p &= ~63ull; p < e; p += 64) __asm__ volatile("clflush (%0)" :: "r"(p) : "memory"); }
+    __asm__ volatile("mfence" ::: "memory");
 }
 static uint64_t blt_ms(void) { uint64_t t = now_ms(); for (int i = 0; i < 4; i++) gfx_flush(0, 0, SW, SH); return now_ms() - t; }
 static void bind(void) {
@@ -73,9 +91,13 @@ static void bind(void) {
     if (a > 60) {                                                       /* uncached screen memory: ask for write-combining */
         struct { void *f[7]; EFI_STATUS (EFIAPI *SetAttr)(void *, EFI_PHYSICAL_ADDRESS, UINT64, UINT64); } *cpu = 0;
         if (BS->LocateProtocol(&cg, 0, (void **)&cpu) == EFI_SUCCESS) for (int i = 0; i < nout; i++) { EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *m = out[i]->Mode; if (m->FrameBufferBase) cpu->SetAttr(cpu, m->FrameBufferBase, (m->FrameBufferSize + 0xFFFFF) & ~0xFFFFFull, EFI_MEMORY_WC); }
+        push = 1;
         z = blt_ms();
     }
     logf_("Screen %dx%d on %d of %d display(s), full redraw %d -> %d ms", SW, SH, nout, nseen, (int)a / 4, (int)z / 4);
+    uint64_t base = out[0]->Mode->FrameBufferBase; char l[120]; int k = 0; l[0] = 0;
+    for (UINT32 i = 0; i < out[0]->Mode->MaxMode && k < 100; i++) { EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *m; UINTN n; if (out[0]->QueryMode(out[0], i, &n, &m) == EFI_SUCCESS) k += snprintf(l + k, sizeof l - k, " %dx%d", (int)m->HorizontalResolution, (int)m->VerticalResolution); }
+    logf_("Screen memory type %d%s; sizes:%s", base ? mem_type(base) : -1, push ? " (changed)" : "", l);
 }
 void gfx_init(void) { stbtt_InitFont(&font, font_data, 0); bind(); }
 int gfx_check(void) {                                                   /* 1 if the displays changed and everything must be drawn again */
@@ -87,7 +109,7 @@ int gfx_check(void) {                                                   /* 1 if 
 }
 void gfx_flush(int x, int y, int w, int h) {
     x = MAX(x, 0); y = MAX(y, 0); w = MIN(w, SW - x); h = MIN(h, SH - y); if (w <= 0 || h <= 0) return;
-    for (int i = 0; i < nout; i++) if (out[i]->Blt(out[i], (EFI_GRAPHICS_OUTPUT_BLT_PIXEL *)fb, EfiBltBufferToVideo, x, y, x, y, w, h, (UINTN)SW * 4) != EFI_SUCCESS) broken = 1;
+    for (int i = 0; i < nout; i++) if (out[i]->Blt(out[i], (EFI_GRAPHICS_OUTPUT_BLT_PIXEL *)fb, EfiBltBufferToVideo, x, y, x, y, w, h, (UINTN)SW * 4) != EFI_SUCCESS) broken = 1; else if (push) push_out(out[i], x, y, w, h);
 }
 void gfx_rect(int x, int y, int w, int h, uint32_t c) {
     int x1 = MIN(x + w, SW), y1 = MIN(y + h, SH); x = MAX(x, 0); y = MAX(y, 0);

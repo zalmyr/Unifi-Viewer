@@ -87,7 +87,19 @@ static void worker(void *a) {
         if (!did) for (int k = 0; k < 2000; k++) __builtin_ia32_pause();
     }
 }
-static void EFIAPI ap_entry(void *a) { on_stack(worker, a, stacks[(uintptr_t)a] + STK); }
+/* Firmware may leave the other CPUs without SSE/AVX turned on, or with a page table that only covers low memory.
+ * Give them the main CPU's settings before any compiled code (which uses SSE) runs. */
+uint64_t bsp_cr0, bsp_cr3, bsp_cr4; uint32_t bsp_xcr0;                    /* not static: the assembly below names them */
+void ap_main(void *a);
+static __attribute__((naked)) void EFIAPI ap_entry(void *a) {
+    __asm__("cli\n\tmovq %rcx, %r9\n\tmovq bsp_cr4(%rip), %rax\n\tmovq %rax, %cr4\n\tmovq bsp_cr0(%rip), %rax\n\tmovq %rax, %cr0\n\tmovq bsp_cr3(%rip), %rax\n\tmovq %rax, %cr3\n\t"
+            "movl bsp_xcr0(%rip), %eax\n\ttestl %eax, %eax\n\tjz 1f\n\txorl %edx, %edx\n\txorl %ecx, %ecx\n\txsetbv\n1:\tfninit\n\tmovq %r9, %rcx\n\tjmp ap_main");
+}
+static void cpu_save(void) {
+    __asm__ volatile("movq %%cr0, %0\n\tmovq %%cr3, %1\n\tmovq %%cr4, %2" : "=r"(bsp_cr0), "=r"(bsp_cr3), "=r"(bsp_cr4));
+    if (bsp_cr4 >> 18 & 1) { uint32_t d; __asm__ volatile("xgetbv" : "=a"(bsp_xcr0), "=d"(d) : "c"(0)); }
+}
+void ap_main(void *a) { __builtin_ia32_ldmxcsr(0x1F80); on_stack(worker, a, stacks[(uintptr_t)a] + STK); }
 static void solo(void *a) { for (int i = 0; i < ntile; i++) decode_one(&T[i]); }
 
 typedef struct MPS MPS;
@@ -98,7 +110,7 @@ struct MPS {
     EFI_STATUS (EFIAPI *StartOne)(MPS *, void (EFIAPI *)(void *), UINTN, EFI_EVENT, UINTN, void *, BOOLEAN *);
     EFI_STATUS (EFIAPI *Sw)(MPS *, UINTN, BOOLEAN); EFI_STATUS (EFIAPI *En)(MPS *, UINTN, BOOLEAN, UINT32 *); EFI_STATUS (EFIAPI *Who)(MPS *, UINTN *);
 };
-void video_init(void) {
+void video_init(int cores) {
     static EFI_GUID g = {0x3fdda605, 0xa76e, 0x4f46, {0xad, 0x29, 0x12, 0xf4, 0x53, 0x1b, 0x3d, 0x08}};
     MPS *mp = 0; UINTN n = 1, en = 1, me = 0;
     av_log_set_level(AV_LOG_QUIET);
@@ -106,6 +118,8 @@ void video_init(void) {
     stacks[63] = malloc(STK);
     /* touch FFmpeg once here so its shared tables and CPU detection are set up before other CPUs use them */
     for (int i = 0; i < 2; i++) { AVCodecContext *c = avcodec_alloc_context3(avcodec_find_decoder(i ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264)); if (c) { avcodec_open2(c, 0, 0); avcodec_free_context(&c); } }
+    if (!cores) { logf_("One CPU core for video: starting the others stopped this PC last time"); return; }
+    cpu_save();
     if (BS->LocateProtocol(&g, 0, (void **)&mp) != EFI_SUCCESS || !mp) { logf_("One CPU core for video (no multi-core support in this firmware)"); return; }
     mp->Count(mp, &n, &en); mp->Who(mp, &me);
     int want = 0; UINTN ids[MAXSLOT];

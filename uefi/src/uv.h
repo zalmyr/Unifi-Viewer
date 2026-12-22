@@ -30,6 +30,7 @@ void epoch_set(uint64_t ms);
 void logf_(const char *f, ...);
 const char *log_line(int back);   /* 0 = newest */
 void reboot_in(int ms);
+void stage(const char *what);                                          /* shown on screen while starting */
 void factory_reset(void);
 EFI_FILE_HANDLE open_root(EFI_HANDLE dev);
 int file_read(EFI_FILE_HANDLE root, const CHAR16 *path, char **out, size_t *len);   /* NUL-terminated, free() */
@@ -133,7 +134,7 @@ void protect_cancel(void *arg);
 #define MAXSLOTCAM 32
 typedef struct { char id[64], name[96]; int h265, nch; struct { int id, w, h; } ch[4]; int off; } Cam;
 typedef struct { int cams[MAXSLOTCAM], ncam; int cycle_s; } Slot;
-void video_init(void);
+void video_init(int cores);                                              /* 0: decode on the main CPU only */
 void video_configure(Json *configure);                                  /* cameras + liveview */
 void video_stop(void);
 void video_poll(void);                                                  /* network side */
