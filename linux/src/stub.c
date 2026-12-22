@@ -45,6 +45,10 @@ static void where(EFI_HANDLE dev) {
     UINT8 h[9]; hex(h, ~c); h[8] = 0; put("vbr="); put((char *)h); put("\n");
     if (BS->HandleProtocol(dev, &gd, (void **)&d) == EFI_SUCCESS) for (UINT8 *p = (UINT8 *)d; p[0] != 0x7F; p += p[2] | p[3] << 8) if (p[0] == 4 && p[1] == 1) { UINT64 st; memcpy(&st, p + 8, 8); put("start="); putn(st * (b->Media->BlockSize / 512)); put("\n"); }
 }
+static EFI_STATUS fail(EFI_SYSTEM_TABLE *ST, const CHAR16 *what, EFI_STATUS s) {
+    CHAR16 b[8]; int i = 7; UINT64 v = s & 0xFFFF; b[7] = 0; do b[--i] = (CHAR16)(L'0' + v % 10); while (v /= 10);
+    ST->ConOut->OutputString(ST->ConOut, (CHAR16 *)what); ST->ConOut->OutputString(ST->ConOut, (CHAR16 *)L": error "); ST->ConOut->OutputString(ST->ConOut, b + i); ST->ConOut->OutputString(ST->ConOut, (CHAR16 *)L"\r\n"); return s ? s : EFI_LOAD_ERROR;
+}
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *ST) {
     static EFI_GUID gl = EFI_LOADED_IMAGE_PROTOCOL_GUID, gs = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, gf2 = {0x4006c0c1, 0xfcb3, 0x403e, {0x99, 0x6d, 0x4a, 0x6c, 0x87, 0x24, 0xe0, 0x6d}},
         gdp = EFI_DEVICE_PATH_PROTOCOL_GUID, guv = {0x7c1f3f0a, 0x5d3e, 0x4b53, {0x9a, 0x61, 0x5e, 0x0d, 0x27, 0xb4, 0x88, 0x11}};
@@ -60,17 +64,18 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *ST) {
     where(li->DeviceHandle);
     /* newer settings on the drive go into the firmware's memory, unless the drive came from another PC */
     if (ST->RuntimeServices->GetVariable(var, &guv, 0, &nn, 0) == EFI_BUFFER_TOO_SMALL && BS->AllocatePool(EfiLoaderData, nn + 1, (void **)&nv) == EFI_SUCCESS) { if (ST->RuntimeServices->GetVariable(var, &guv, 0, &nn, nv) == EFI_SUCCESS) nv[nn] = 0; else nv = 0; } else nv = 0;
+    if (!nv) nn = 0;                                                    /* some firmware leaves nonsense here when there is no such variable */
     if (rdf(L"\\UVIEW\\state\\state.json", &st, &sn) && gen(st) > gen(nv) && (!nv || same_hw(st, nv))) {
         char *p = find(st, ",\n\"preferences\":"); if (p) { p[0] = '}'; p[1] = '\n'; p[2] = 0; sn = (UINTN)(p + 2 - st); }
         if (sn > 2 && st[sn - 2] == '}' && ST->RuntimeServices->SetVariable(var, &guv, EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS, sn, st) == EFI_SUCCESS) { nv = st; nn = sn; }
     }
-    if (BS->AllocatePool(EfiLoaderData, nn + 4096, (void **)&head) != EFI_SUCCESS) return EFI_OUT_OF_RESOURCES;
+    if (BS->AllocatePool(EfiLoaderData, nn + 4096, (void **)&head) != EFI_SUCCESS) return fail(ST, L"finding memory", EFI_OUT_OF_RESOURCES);
     memset(head, 0, nn + 4096); cpio("uvboot", 040755, 0, 0); cpio("uvboot/info", 0100600, info, (UINT32)in); if (nv) cpio("uvboot/nv.json", 0100600, nv, (UINT32)nn); cpio("TRAILER!!!", 0, 0, 0); hn = (hn + 511) & ~511ull;
     if (rdf(L"\\UVIEW\\linux-options.txt", &x, &xn)) { UINTN i = 0; while (cmd[i]) i++; cmd[i++] = ' '; for (UINTN j = 0; j < xn && i < 510; j++) cmd[i++] = x[j] < 32 ? ' ' : (CHAR16)x[j]; cmd[i] = 0; }
     if (rdf(L"\\UVIEW\\basic-video.txt", &x, &xn)) { UINTN i = 0; while (cmd[i]) i++; if (i < 500) for (const CHAR16 *q = L" nomodeset"; (cmd[i++] = *q++);) { } }
-    s = BS->LoadImage(FALSE, img, 0, (void *)kern, (UINTN)(kern_end - kern), &k); if (s != EFI_SUCCESS) return s;
-    if (BS->HandleProtocol(k, &gl, (void **)&li) != EFI_SUCCESS) return EFI_LOAD_ERROR;
+    s = BS->LoadImage(FALSE, img, 0, (void *)kern, (UINTN)(kern_end - kern), &k); if (s != EFI_SUCCESS) return fail(ST, L"loading Linux", s);
+    if (BS->HandleProtocol(k, &gl, (void **)&li) != EFI_SUCCESS) return fail(ST, L"preparing Linux", EFI_LOAD_ERROR);
     UINTN n = 0; while (cmd[n]) n++; li->LoadOptions = cmd; li->LoadOptionsSize = (UINT32)(n + 1) * 2;
-    s = BS->InstallMultipleProtocolInterfaces(&lh, &gdp, &lfp, &gf2, &lf2, NULL); if (s != EFI_SUCCESS) return s;
-    return BS->StartImage(k, 0, 0);
+    s = BS->InstallMultipleProtocolInterfaces(&lh, &gdp, &lfp, &gf2, &lf2, NULL); if (s != EFI_SUCCESS) return fail(ST, L"handing over the files", s);
+    return fail(ST, L"starting Linux", BS->StartImage(k, 0, 0));
 }

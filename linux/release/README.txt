@@ -32,6 +32,8 @@ HYPER-V (unifi-viewer.vhdx)
   Set-VMProcessor "UniFi Viewer" -Count 4
   Start-VM "UniFi Viewer"
 
+  If it says "UniFi Viewer could not start", the rest of that line says which step failed and why.
+
   Updates go through the settings page there too, with the same viewer.efi.
 
 INTERNAL DRIVE
