@@ -123,6 +123,7 @@ class Tile:
     name: str
     status: str
     snapshot: bytes = b""
+    detail: str = ""
 
 
 @dataclass
@@ -192,6 +193,8 @@ def render_screen(width: int, height: int, screen: Screen) -> Image.Image:
                 draw.text((x + 12, top + 12), "snapshot unreadable", font=small_font, fill=BAD)
         else:
             draw.text((x + 12, top + 12), tile.status, font=body_font, fill=WARN)
+            if tile.detail:
+                draw.text((x + 12, top + 12 + height // 28), tile.detail[:80], font=small_font, fill=MUTED)
         tone = OK if tile.status == "live" else BAD if tile.status == "error" else WARN
         draw.text((x + 10, top + picture_h + 2), tile.name, font=small_font, fill=TEXT)
         status_w = draw.textlength(tile.status, font=small_font)
@@ -326,6 +329,27 @@ def framebuffer_available(device: str = "/dev/fb0") -> bool:
     return Path(device).exists()
 
 
+def preferred_framebuffer() -> str | None:
+    devices = sorted(Path("/dev").glob("fb[0-9]*"), key=lambda path: int(path.name[2:]))
+    if not devices:
+        return None
+    ranked: list[tuple[int, int, str]] = []
+    for dev in devices:
+        try:
+            name = (Path("/sys/class/graphics") / dev.name / "name").read_text(encoding="utf-8").strip().lower()
+        except OSError:
+            name = ""
+        if "hyperv" in name or "drm" in name:
+            score = 2
+        elif any(token in name for token in ("efi", "simple", "vesa", "boot")):
+            score = 0
+        else:
+            score = 1
+        ranked.append((score, int(dev.name[2:]), f"/dev/{dev.name}"))
+    ranked.sort()
+    return ranked[-1][2]
+
+
 def announce(message: str) -> None:
     LOG.info(message)
     for path in ("/dev/console", "/dev/ttyS0"):
@@ -352,9 +376,11 @@ def build_screen(
     elif not adopted:
         subtitle = "Adopt this device in UniFi Protect, then assign a live view."
     elif not streams.streams:
-        subtitle = "Adopted. Assign a live view in UniFi Protect."
-    else:
+        subtitle = "Adopted. Assign a live view to this Viewport in UniFi Protect."
+    elif any(item.snapshot for item in streams.streams.values()):
         subtitle = "Live view"
+    else:
+        subtitle = "Adopted. Waiting for camera video."
     lines = [
         ("Name", str(store.state.get("name") or "UP Viewport")),
         ("Address", advertise_ip or "waiting for network"),
@@ -363,7 +389,12 @@ def build_screen(
         ("Control", "connected" if control_connected else "disconnected"),
     ]
     tiles = [
-        Tile(name=item.name, status=item.status, snapshot=item.snapshot)
+        Tile(
+            name=item.name,
+            status=item.status,
+            snapshot=item.snapshot,
+            detail=item.last_error or (f"{item.frames} frames, {item.bytes_received} bytes" if not item.snapshot else ""),
+        )
         for item in streams.streams.values()
     ]
     return Screen(
@@ -394,6 +425,8 @@ class HdmiDisplay:
         self._fb: Framebuffer | None = None
 
     async def start(self) -> None:
+        chosen = preferred_framebuffer() or self.device
+        self.device = chosen
         if not framebuffer_available(self.device):
             announce(f"HDMI display requested, but {self.device} is missing")
             return
@@ -421,6 +454,14 @@ class HdmiDisplay:
                 LOG.exception("HDMI display update failed")
 
     def _draw(self) -> None:
+        chosen = preferred_framebuffer()
+        if chosen and chosen != self.device:
+            if self._fb is not None:
+                self._fb.close()
+            self.device = chosen
+            self._fb = Framebuffer(self.device)
+            self._fb.open()
+            announce(f"HDMI display active on {self.device}")
         if self._fb is None:
             return
         screen = build_screen(
