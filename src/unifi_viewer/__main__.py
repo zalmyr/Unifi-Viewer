@@ -21,6 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--discovery-port", type=int, default=DEFAULT_DISCOVERY_PORT)
     parser.add_argument("--viewer-port", type=int, default=DEFAULT_VIEWER_PORT)
     parser.add_argument("--viewer-host", default="0.0.0.0")
+    parser.add_argument("--display", choices=("none", "hdmi"), default="none", help="Draw the live view on the HDMI framebuffer")
     parser.add_argument("--no-multicast", action="store_true", help="Do not join discovery multicast")
     parser.add_argument("--log-level", default="INFO")
     return parser
@@ -54,6 +55,7 @@ def main() -> None:
         viewer_host=args.viewer_host,
         viewer_port=args.viewer_port,
         discovery_multicast=not args.no_multicast,
+        display=args.display,
     )
     asyncio.run(_run(settings))
 

@@ -16,6 +16,24 @@ MINIROOTFS_SHA256=${MINIROOTFS_SHA256:-b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9
 IMAGE_SIZE_MB=${IMAGE_SIZE_MB:-2048}
 IMAGE_NAME=${IMAGE_NAME:-unifi-viewer-alpine-x86_64.img}
 ROOT_PASSWORD=${ROOT_PASSWORD:-unifi-viewer}
+BUILD_VHDX=${BUILD_VHDX:-0}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --vhdx) BUILD_VHDX=1 ;;
+    -h|--help)
+      echo "Usage: $0 [--vhdx]"
+      echo "  --vhdx   also write a Hyper-V VHDX next to the raw image"
+      exit 0
+      ;;
+    *)
+      echo "unknown argument: $1" >&2
+      echo "Usage: $0 [--vhdx]" >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
 
 need() {
   command -v "$1" >/dev/null 2>&1
@@ -38,6 +56,7 @@ package_for() {
     grub-i386-pc) echo grub-pc-bin ;;
     grub-x86_64-efi) echo grub-efi-amd64-bin ;;
     mmd|mcopy) echo mtools ;;
+    qemu-img) echo qemu-utils ;;
     *) echo "$1" ;;
   esac
 }
@@ -93,6 +112,13 @@ if [ "${#missing_tools[@]}" -gt 0 ]; then
   exit 1
 fi
 
+if [ "$BUILD_VHDX" = 1 ] && ! need qemu-img; then
+  echo "missing required tool: qemu-img" >&2
+  echo "Install it with: sudo apt-get install -y qemu-utils" >&2
+  exit 1
+fi
+
+export BUILD_VHDX
 if [ "$(id -u)" -ne 0 ]; then
   exec sudo -E "$0" "$@"
 fi
@@ -165,9 +191,9 @@ chroot "$ROOTFS" /sbin/apk add --no-cache \
   alpine-base linux-lts linux-firmware-intel linux-firmware-amd-ucode \
   linux-firmware-rtl_nic linux-firmware-realtek linux-firmware-rtlwifi \
   linux-firmware-rtw88 linux-firmware-rtw89 linux-firmware-brcm \
-  linux-firmware-ath10k mkinitfs \
+  linux-firmware-ath10k linux-firmware-amdgpu mkinitfs \
   dhcpcd openrc busybox-openrc python3 py3-aiohttp py3-cryptography \
-  py3-websockets ffmpeg ca-certificates tzdata util-linux e2fsprogs
+  py3-websockets py3-pillow ffmpeg font-dejavu ca-certificates tzdata util-linux e2fsprogs
 
 mkdir -p "$ROOTFS/opt/unifi-viewer" "$ROOTFS/var/lib/unifi-viewer" "$ROOTFS/var/log"
 rsync -a --delete \
@@ -199,6 +225,8 @@ test -f "$ROOTFS/boot/initramfs-lts"
 if ! grep -q '^ttyS0:' "$ROOTFS/etc/inittab"; then
   echo 'ttyS0::respawn:/sbin/getty -L ttyS0 115200 vt100' >> "$ROOTFS/etc/inittab"
 fi
+# tty1 is the HDMI display. Keep a login shell on tty2.
+sed -i 's/^tty1::/# tty1::/' "$ROOTFS/etc/inittab"
 
 # minirootfs leaves the OpenRC runlevels empty. Without mdev and hwdrivers,
 # real Ethernet and Wi-Fi drivers never load, so the machine has only loopback.
@@ -278,11 +306,27 @@ LOOP=""
 
 echo "Compressing image"
 xz -T0 -k -f "$IMG_PATH"
+VHDX_PATH="$OUT_DIR/${IMAGE_NAME%.img}.vhdx"
+if [ "$BUILD_VHDX" = 1 ]; then
+  echo "Writing Hyper-V VHDX"
+  qemu-img convert -f raw -O vhdx -o subformat=dynamic "$IMG_PATH" "$VHDX_PATH"
+fi
 if [ -n "${SUDO_USER:-}" ]; then
   chown "$SUDO_USER":"$SUDO_USER" "$IMG_PATH" "$IMG_PATH.xz" "$OUT_DIR"
+  if [ -f "$VHDX_PATH" ]; then
+    chown "$SUDO_USER":"$SUDO_USER" "$VHDX_PATH"
+  fi
 fi
 chmod 644 "$IMG_PATH" "$IMG_PATH.xz"
 ls -lh "$IMG_PATH" "$IMG_PATH.xz"
+if [ -f "$VHDX_PATH" ]; then
+  chmod 644 "$VHDX_PATH"
+  ls -lh "$VHDX_PATH"
+fi
 echo "Wrote $IMG_PATH"
 echo "Write it to a USB stick with: sudo dd if=$IMG_PATH of=/dev/sdX bs=4M status=progress conv=fsync"
-echo "Console login: root / $ROOT_PASSWORD"
+if [ -f "$VHDX_PATH" ]; then
+  echo "Hyper-V disk: $VHDX_PATH"
+  echo "Attach it to a Generation 2 VM and turn Secure Boot off."
+fi
+echo "Login shell: Alt+F2 or serial, root / $ROOT_PASSWORD"
