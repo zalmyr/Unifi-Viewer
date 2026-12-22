@@ -14,7 +14,7 @@ C="$T -U_MSC_VER -isystem libc $EFI -Ibuild/src/bearssl-0.6/inc -isystem build/f
 LINK="lld-link -brepro -subsystem:efi_application -entry:efi_main -nodefaultlib"
 mkdir -p build/obj
 clang $C -fno-builtin -c libc/libc.c -o build/obj/libc.o &
-for f in main util net store protect video gfx gpu web install; do clang $C -c src/$f.c -o build/obj/$f.o & done
+for f in main util net tls13 store protect video gfx gpu web install; do clang $C -c src/$f.c -o build/obj/$f.o & done
 clang $T $EFI -c src/loader.c -o build/loader.o &
 for j in $(jobs -p); do wait "$j"; done
 $LINK -out:build/viewer.efi build/obj/*.o build/ffmpeg/libavcodec/libavcodec.a build/ffmpeg/libswscale/libswscale.a build/ffmpeg/libavutil/libavutil.a build/bearssl/libbearssl.a

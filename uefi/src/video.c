@@ -10,7 +10,7 @@ typedef struct Pkt { struct Pkt *next; size_t n; int h265, key, gen; uint8_t d[]
 enum { ST_WAIT, ST_ASK, ST_CONNECT, ST_LIVE };
 typedef struct {
     Slot s; int cam, on; int x, y, w, h;                                /* tile on screen */
-    int st; uint64_t next, cycle_at, last_video, shown_at; int tries; char err[96]; Ws ws; Buf rb; size_t roff; int ch, way;
+    int st; uint64_t next, cycle_at, last_video, shown_at; int tries; char err[96]; Ws ws; Buf rb; size_t roff; int ch, way; uint8_t head[64]; int hn, tracks[6]; uint32_t bytes;
     /* shared with the decoder CPU */
     volatile int lock, gen, qn; Pkt *qh, *qt; int need_key;
     uint32_t *pic[3]; int pw, ph; volatile int front, ready;            /* front: last finished picture or -1 */
@@ -244,7 +244,7 @@ static void fail(Tile *t, const char *why) {
 }
 /* Consoles differ in what they accept, so after a failure try another way of connecting, and stay with the one that gives video. */
 static const struct { const char *name; int flags, flip, host; } way[] = {
-    {"normal", DIAL_TLS, 0, 0}, {"no certificate", DIAL_TLS | DIAL_NOCERT | DIAL_ALPN, 0, 0}, {"control address", DIAL_TLS, 0, 1}, {"other protocol", DIAL_TLS | DIAL_NOCERT, 1, 0},
+    {"TLS 1.3", DIAL_TLS13, 0, 0}, {"TLS 1.2", DIAL_TLS, 0, 0}, {"TLS 1.3, control address", DIAL_TLS13, 0, 1}, {"other protocol", DIAL_TLS13, 1, 0},
 };
 static int good_way; static char last_try[160];
 static void on_alias(void *arg, int ok, Json *b, const char *e) {
@@ -271,7 +271,7 @@ static void on_alias(void *arg, int ok, Json *b, const char *e) {
     if (strcmp(tr, last_try) && t->tries < 8) { scpy(last_try, tr, sizeof last_try); logf_("%s", tr); }
     t->way = wy;
     if (!ws_dial(&t->ws, ip, port, tls ? way[wy].flags : 0, path, hh, hdr, 0, 0)) { fail(t, "no free connection"); return; }
-    t->st = ST_CONNECT; t->last_video = now_ms();
+    t->st = ST_CONNECT; t->last_video = now_ms(); t->hn = 0; t->bytes = 0; memset(t->tracks, 0, sizeof t->tracks);
 }
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static void video_rec(Tile *t, const uint8_t *d, size_t n, int h265, int key) {
@@ -303,12 +303,19 @@ static void ubv(Tile *t) {                                              /* UBV r
         size_t end = (c + sz + 3) & ~(size_t)3;
         if (n < end + 4) break;
         if (be32(p + end) != end) { t->roff++; continue; }
+        for (int i = 0; i < 6; i++) if (!t->tracks[i] || t->tracks[i] == track + 1) { t->tracks[i] = track + 1; break; }
         if (track == 7 || track == 0x3EB) video_rec(t, p + c, sz, track == 0x3EB, f != 0xF100 && (f & 0x2000));
         t->roff += end + 4;
     }
     if (t->roff == t->rb.n) t->roff = t->rb.n = 0;
     else if (t->roff > 1u << 18) { memmove(t->rb.p, t->rb.p + t->roff, t->rb.n - t->roff); t->rb.n -= t->roff; t->roff = 0; }
     if (t->rb.n > 12u << 20) t->rb.n = t->roff = 0;
+}
+static void no_video(Tile *t) {                                         /* enough detail to see what the console sends instead */
+    char h[129], k[64] = ""; int o = 0; if (t->tries > 3) return;
+    for (int i = 0; i < 6 && t->tracks[i]; i++) o += snprintf(k + o, sizeof k - o, " %d", t->tracks[i] - 1);
+    logf_("%s: %u bytes came, but no video; tracks:%s", cams[t->cam].name, t->bytes, o ? k : " none");
+    if (t->hn) { hex_enc(t->head, t->hn, h); logf_("First bytes: %s", h); }
 }
 void video_poll(void) {
     uint64_t now = now_ms();
@@ -322,9 +329,9 @@ void video_poll(void) {
             buf_free(&q);
         } else if (t->st >= ST_CONNECT) {
             uint8_t *m; size_t n; int r = 0;
-            for (int g = 0; g < 32 && (r = ws_poll(&t->ws, &m, &n)) > 0; g++) { t->st = ST_LIVE; if (buf_add(&t->rb, m, n)) ubv(t); }
+            for (int g = 0; g < 32 && (r = ws_poll(&t->ws, &m, &n)) > 0; g++) { t->st = ST_LIVE; t->bytes += (uint32_t)n; if (!t->hn) { t->hn = (int)MIN(n, sizeof t->head); memcpy(t->head, m, t->hn); } if (buf_add(&t->rb, m, n)) ubv(t); }
             if (r < 0) fail(t, t->ws.err);
-            else if (now_ms() - t->last_video > 15000) fail(t, "no video arriving");
+            else if (now_ms() - t->last_video > 15000) { no_video(t); fail(t, "no video arriving"); }
             else if (t->frames && t->st == ST_LIVE && t->last_video > t->ws.t0 + 1) { if (t->tries || good_way != t->way) logf_("%s: video is arriving (%s)", cams[t->cam].name, way[t->way].name); good_way = t->way; t->tries = 0; t->err[0] = 0; }
         }
     }

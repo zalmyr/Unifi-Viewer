@@ -256,21 +256,21 @@ static const br_x509_class pin_vt = {sizeof(Pin), p_start, p_cert, p_append, p_e
 
 /* ---- connections ---- */
 struct Conn {
-    Tcp *t; int tls, flags; char err[80]; char *seen_out; uint8_t peer[4];
+    Tcp *t; int tls; T13pub *t13; char err[80];                          /* tls: 0 none, 1 client, 2 server, 3 client with TLS 1.3 */ char *seen_out; uint8_t peer[4];
     br_ssl_engine_context *eng;
     union { br_ssl_client_context cl; br_ssl_server_context sv; } u;
     br_x509_minimal_context xm; Pin pin; uint8_t *io;
-    Buf in, out; size_t ioff, ooff, got; int up, closed;
+    Buf in, out; size_t ioff, ooff, xoff, got; int up, closed;
 };
 static void conn_tls(Conn *c, const char *pin) {
     uint8_t seed[32]; rnd(seed, 32);
+    if (c->tls == 3) { if (!(c->t13 = t13_new())) c->closed = 1; return; }
     if (!(c->io = malloc(BR_SSL_BUFSIZE_BIDI))) { c->closed = 1; return; }
     if (c->tls == 1) {
         br_ssl_client_init_full(&c->u.cl, &c->xm, 0, 0);
         c->eng = &c->u.cl.eng; c->pin.vt = &pin_vt; scpy(c->pin.pin, pin ? pin : "", 65);
         br_ssl_engine_set_x509(c->eng, &c->pin.vt);
-        if (!(c->flags & DIAL_NOCERT)) br_ssl_client_set_single_rsa(&c->u.cl, &cert, 1, &sk, br_rsa_pkcs1_sign_get_default());
-        static const char *alpn[] = {"http/1.1"}; if (c->flags & DIAL_ALPN) br_ssl_engine_set_protocol_names(c->eng, alpn, 1);
+        br_ssl_client_set_single_rsa(&c->u.cl, &cert, 1, &sk, br_rsa_pkcs1_sign_get_default());
     } else {
         br_ssl_server_init_full_rsa(&c->u.sv, &cert, 1, &sk);
         c->eng = &c->u.sv.eng;
@@ -283,7 +283,7 @@ static void conn_tls(Conn *c, const char *pin) {
 Conn *conn_dial(const uint8_t ip[4], int port, int tls, const char *pin, char *seen) {
     Conn *c = calloc(1, sizeof *c);
     if (!c) return 0;
-    memcpy(c->peer, ip, 4); c->seen_out = seen; c->tls = tls ? 1 : 0; c->flags = tls & ~1;
+    memcpy(c->peer, ip, 4); c->seen_out = seen; c->tls = tls & DIAL_TLS13 ? 3 : tls ? 1 : 0;
     if (!(c->t = tcp_dial(ip, port))) { free(c); return 0; }
     if (tls) conn_tls(c, pin);
     return c;
@@ -298,6 +298,14 @@ void conn_poll(Conn *c) {
             if (t->rn > t->ro) { if (!buf_add(&c->in, t->rx + t->ro, t->rn - t->ro)) conn_fail(c, "out of memory"); c->got += t->rn - t->ro; t->ro = t->rn; moved = 1; }
             if (t->open) c->up = 1;
             if (c->out.n > c->ooff) { size_t w = tcp_write(t, c->out.p + c->ooff, c->out.n - c->ooff); c->ooff += w; moved |= w > 0; }
+        } else if (c->tls == 3) {
+            T13pub *x = c->t13;
+            if (t->rn > t->ro) { c->got += t->rn - t->ro; t13_feed(x, t->rx + t->ro, t->rn - t->ro); t->ro = t->rn; moved = 1; }
+            if (x->in.n) { if (!buf_add(&c->in, x->in.p, x->in.n)) conn_fail(c, "out of memory"); x->in.n = 0; }
+            c->up |= x->up;
+            if (x->up && !x->closed && c->out.n > c->ooff) { if (!t13_send(x, c->out.p + c->ooff, c->out.n - c->ooff)) conn_fail(c, "out of memory"); c->ooff = c->out.n; }
+            if (x->out.n > c->xoff) { size_t w = tcp_write(t, x->out.p + c->xoff, x->out.n - c->xoff); c->xoff += w; moved |= w > 0; if (c->xoff == x->out.n) c->xoff = x->out.n = 0; }
+            if (x->closed) { conn_fail(c, x->err); return; }
         } else {
             unsigned st = br_ssl_engine_current_state(c->eng); size_t n; unsigned char *b;
             if (st & BR_SSL_CLOSED) {
@@ -317,7 +325,7 @@ void conn_poll(Conn *c) {
         }
         if (c->ooff && c->ooff == c->out.n) c->ooff = c->out.n = 0;
         if (t->dead && t->ro >= t->rn && !(c->tls && moved)) { 
-            char m[80]; br_ssl_session_parameters sp; unsigned suite = 0; if (c->tls && c->up) { br_ssl_engine_get_session_parameters(c->eng, &sp); suite = sp.cipher_suite; }
+            char m[80]; br_ssl_session_parameters sp; unsigned suite = 0; if (c->tls == 3) suite = c->t13->suite; else if (c->tls && c->up) { br_ssl_engine_get_session_parameters(c->eng, &sp); suite = sp.cipher_suite; }
             if (!t->open) scpy(m, "no answer", 80);
             else if (c->tls && !c->up) snprintf(m, 80, "console hung up during TLS (got %u bytes, code %d)", (unsigned)c->got, (int)(t->rt.CompletionToken.Status & 255));
             else snprintf(m, 80, "console hung up (got %u bytes, code %d, suite %04x)", (unsigned)c->got, (int)(t->rt.CompletionToken.Status & 255), suite);
@@ -336,8 +344,8 @@ void conn_consume(Conn *c, size_t n) {
     else if (c->ioff > 1u << 18) { memmove(c->in.p, c->in.p + c->ioff, c->in.n - c->ioff); c->in.n -= c->ioff; c->ioff = 0; }
 }
 void conn_send(Conn *c, const void *d, size_t n) { if (!c->closed && !buf_add(&c->out, d, n)) conn_fail(c, "out of memory"); }
-int conn_drained(Conn *c) { return c->closed || (c->ooff == c->out.n && !c->t->wbusy && !(c->tls && (br_ssl_engine_current_state(c->eng) & BR_SSL_SENDREC))); }
-static void conn_drop(Conn *c) { buf_free(&c->in); buf_free(&c->out); if (c->io) { memset(c->io, 0, BR_SSL_BUFSIZE_BIDI); free(c->io); } free(c); }
+int conn_drained(Conn *c) { return c->closed || (c->ooff == c->out.n && !c->t->wbusy && !(c->tls == 3 && c->t13->out.n) && !((c->tls == 1 || c->tls == 2) && (br_ssl_engine_current_state(c->eng) & BR_SSL_SENDREC))); }
+static void conn_drop(Conn *c) { t13_free(c->t13); buf_free(&c->in); buf_free(&c->out); if (c->io) { memset(c->io, 0, BR_SSL_BUFSIZE_BIDI); free(c->io); } free(c); }
 void conn_close(Conn *c) { tcp_close(c->t); conn_drop(c); }
 void conn_abort(Conn *c) { tcp_free(c->t); conn_drop(c); }
 const uint8_t *conn_peer(Conn *c) { return c->peer; }

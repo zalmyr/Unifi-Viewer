@@ -11,6 +11,7 @@ The files to copy are in [`release/`](release).
 | Loader with rollback | `src/loader.c` |
 | Start-up, main loop, files, status screen | `src/main.c` |
 | TCP/UDP on the firmware's network stack, TLS 1.2 (BearSSL), WebSocket | `src/net.c` |
+| TLS 1.3 client for the camera port, on BearSSL's primitives | `src/tls13.c`, test in `tests/tls13_test.c` |
 | Discovery and the UCP4 control channel | `src/protect.c` |
 | Adoption API (8080) and settings page (80) | `src/web.c`, `web/index.html` |
 | Stream client, H.264/H.265 decoding (FFmpeg), tiles | `src/video.c` |
@@ -53,5 +54,6 @@ python3 tests/mock_console.py /tmp/uv/console --seconds 60
 ## Not proven yet
 
 - Not tried on a real PC or against a real Protect console. The protocol and the live stream format come from [PLAN.md](../PLAN.md).
-- TLS 1.2 only. A console that insists on TLS 1.3 will not connect.
+- Camera streams use TLS 1.3, or 1.2 if the console does not offer it. The control connection and adoption are TLS 1.2 only.
+- The camera port's certificate is not checked, as on the real Viewport; the control connection's is pinned.
 - One uniform grid; Protect's uneven live view layouts are not copied. No audio.

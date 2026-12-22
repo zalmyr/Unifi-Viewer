@@ -72,7 +72,7 @@ void net_init(void);
 void net_poll(void);
 int net_cable(void);
 enum { C_CONNECTING, C_OPEN, C_CLOSED };
-enum { DIAL_TLS = 1, DIAL_NOCERT = 2, DIAL_ALPN = 4 };                  /* the tls argument when dialling */
+enum { DIAL_TLS = 1, DIAL_TLS13 = 2 };                  /* the tls argument when dialling */
 typedef struct Conn Conn;
 Conn *conn_dial(const uint8_t ip[4], int port, int tls, const char *pin, char *seen_pin);
 int conn_state(Conn *c);
@@ -94,6 +94,13 @@ int udp_open(int port, const uint8_t group[4]);
 void udp_close(void);
 int udp_recv(uint8_t *buf, size_t cap, uint8_t src[4], int *sport);     /* bytes, or -1 */
 void udp_send(const void *d, size_t n, const uint8_t dst[4], int dport);
+
+/* ---- tls13.c ---- */
+typedef struct { Buf in, out; int up, closed, suite; char err[80]; } T13pub;     /* in: decrypted, out: to put on the wire */
+T13pub *t13_new(void);
+int t13_feed(T13pub *t, const void *d, size_t n);
+int t13_send(T13pub *t, const void *d, size_t n);                       /* once up */
+void t13_free(T13pub *t);
 
 /* WebSocket client on a Conn */
 typedef struct { Conn *c; int up; Buf msg; uint64_t last_rx, last_ping, t0; char err[96]; } Ws;
