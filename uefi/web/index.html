@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UniFi Viewer</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f5f7;--card:#fff;--fg:#1a1d23;--dim:#667080;--line:#dde1e7;--acc:#0b62d6;--bad:#b3261e;--good:#1c7a3d}
+@media(prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1c2129;--fg:#eef1f5;--dim:#9aa4b2;--line:#303743;--acc:#6aabff;--bad:#ff8a80;--good:#71d495}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:20px 16px 60px}h1{font-size:24px;margin:0 0 4px}h2{font-size:17px;margin:0 0 10px}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin-top:16px}
+p{margin:0 0 10px}.dim{color:var(--dim);font-size:14px}.bad{color:var(--bad)}.good{color:var(--good)}
+label{display:block;margin:0 0 10px}select,input[type=text],input[type=password]{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;width:100%;max-width:320px;display:block;margin-top:4px}
+button{font:inherit;border:1px solid var(--acc);background:none;color:var(--acc);border-radius:6px;padding:8px 14px;margin:4px 8px 4px 0;cursor:pointer}button.warn{border-color:var(--bad);color:var(--bad)}button:disabled{opacity:.5}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:6px 8px 6px 0;border-top:1px solid var(--line);vertical-align:top}.scroll{overflow-x:auto}
+pre{white-space:pre-wrap;font-size:12px;margin:0;max-height:260px;overflow:auto}#msg{position:sticky;top:0;padding:10px 14px;border-radius:0 0 8px 8px;background:var(--fg);color:var(--bg);display:none}
+</style></head><body><main>
+<div id="msg" role="status"></div>
+<h1 id="name">UniFi Viewer</h1><p class="dim" id="sub">Loading</p>
+<section><h2>PIN</h2><label>PIN shown on the screen (press I on a keyboard to see it)<input type="password" id="pin" inputmode="numeric" autocomplete="off"></label></section>
+<section><h2>Cameras</h2><div class="scroll" id="cams"></div></section>
+<section><h2>Picture</h2>
+<label>Stream quality<select id="q"><option value="auto">Automatic (fits each tile)</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+<label id="decl" hidden>Video decoding<select id="dec"><option value="auto">Automatic (graphics chip)</option><option value="cpu">CPU only</option></select></label>
+<label><input type="checkbox" id="names"> Show camera names</label><button id="save">Save</button></section>
+<section><h2>Install on this PC</h2><p class="dim" id="where"></p><button id="look">Find drives</button><div id="drives"></div></section>
+<section><h2>Update</h2><p class="dim">Choose <b>viewer.efi</b> from a newer build. Adoption and settings are kept. If the new version doesn't start, the old one comes back by itself.</p><input type="file" id="file" accept=".efi"><p><button id="up">Update</button><button id="back" hidden>Go back to the version before</button></p></section>
+<section><h2>Device</h2><button id="boot">Restart</button><button id="forget" class="warn">Forget this Protect console</button></section>
+<section><h2>Log</h2><pre id="log"></pre></section>
+</main><script>
+const $=i=>document.getElementById(i);let loaded=false;
+const el=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
+$('pin').value=sessionStorage.pin||'';$('pin').oninput=e=>sessionStorage.pin=e.target.value;
+function say(t){$('msg').textContent=t;$('msg').style.display='block';clearTimeout(say.t);say.t=setTimeout(()=>$('msg').style.display='none',9000)}
+async function post(p,b){try{const r=await fetch(p,{method:'POST',headers:{'X-Pin':$('pin').value.trim()},body:b instanceof Blob?b:JSON.stringify(b||{})});const j=await r.json();if(j.message)say(j.message);return j}catch(e){say('No answer from the viewer. Check that it is on and try again.');return{}}}
+async function refresh(){let s;try{s=await(await fetch('/api/status')).json()}catch(e){$('sub').textContent='Not reachable right now';return}
+ $('name').textContent=s.name;const up=s.uptime>3600?Math.floor(s.uptime/3600)+' h':Math.floor(s.uptime/60)+' min';
+ $('sub').textContent=[s.connected?'Connected to Protect':s.adopted?'Adopted, not connected':'Not adopted',s.error,'MAC '+s.mac,s.screen,s.cores+' video cores','up '+up,'version '+s.version,s.protect_version&&'Protect sees Viewport '+s.protect_version].filter(Boolean).join(' · ');
+ $('where').textContent=s.internal?'Running from the internal drive.':'Running from a USB stick. Installing copies the app, the adoption and the settings to the PC\'s own drive.';
+ if(!loaded){$('q').value=s.quality;$('names').checked=s.show_names;$('dec').value=s.decode;$('decl').hidden=!s.linux;loaded=true}
+ $('back').hidden=!s.can_go_back;
+ const c=$('cams');c.replaceChildren();if(!s.streams.length)c.append(el('p','No cameras yet. Assign a live view to this Viewport in Protect.','dim'));else{const t=el('table'),h=el('tr');['Camera','State','Video','Frames'].forEach(x=>h.append(el('th',x)));t.append(h);
+ for(const v of s.streams){const r=el('tr');r.append(el('td',v.name),el('td',v.error||v.status,v.status=='live'?'good':v.error?'bad':''),el('td',v.width?v.width+'×'+v.height+' '+v.codec.replace('h','H.')+(v.hardware?', graphics chip':v.hardware===false?', CPU':''):''),el('td',v.shown+(v.skips?' ('+v.skips+' skips)':'')));t.append(r)}c.append(t)}
+ $('log').textContent=s.log.join('\n')}
+$('save').onclick=()=>post('/api/settings',{quality:$('q').value,show_names:$('names').checked,decode:$('dec').value});
+$('back').onclick=()=>confirm('Go back to the version before this one?')&&post('/api/back');
+$('boot').onclick=()=>post('/api/reboot');
+$('forget').onclick=()=>confirm('Forget the console? You will have to adopt this Viewport again.')&&post('/api/forget');
+$('up').onclick=async()=>{const f=$('file').files[0];if(!f)return say('Choose viewer.efi first.');$('up').disabled=true;say('Sending');await post('/api/update',f);$('up').disabled=false};
+$('look').onclick=async()=>{const j=await post('/api/drives');if(!j.drives)return;const d=$('drives');d.replaceChildren();
+ for(const v of j.drives.filter(x=>!x.running)){const b=el('div');b.append(el('p',v.id+' ('+v.gb+' GB)'));
+  if(v.alongside){const a=el('button','Add next to what is there');a.onclick=()=>post('/api/install',{drive:v.id});b.append(a)}
+  else if(v.room)b.append(el('p','No room next to what is there: '+v.room+' MB free on its boot partition, '+v.need+' MB needed.','dim'));
+  const e=el('button','Erase and install','warn');e.onclick=()=>{const c=prompt('This erases everything on '+v.id+'. Type '+v.id+' to go ahead.');if(c!=null)post('/api/install',{drive:v.id,erase:true,confirm:c.trim()})};b.append(e);d.append(b)}
+ if(!d.children.length)d.append(el('p','No other drive found.','dim'))};
+refresh();setInterval(refresh,4000);
+</script></body></html>

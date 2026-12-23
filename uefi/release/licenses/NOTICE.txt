@@ -1,0 +1,6 @@
+viewer.efi contains:
+- FFmpeg 7.1.1 (libavcodec, libavutil, libswscale), LGPL 2.1 or later, unmodified. Source: https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
+  To relink against a changed FFmpeg, edit tools/deps.sh and run build.sh from the uefi folder of this project.
+- BearSSL 0.6, MIT. https://bearssl.org
+- stb_truetype, public domain / MIT.
+- Inter font, SIL Open Font License.
