@@ -57,7 +57,27 @@ QEMU_PID=$!
 
 cleanup() {
   if kill -0 "$QEMU_PID" 2>/dev/null; then
-    kill "$QEMU_PID" 2>/dev/null || true
+    python3 - "$MONITOR_PORT" <<'PY' || true
+import socket
+import sys
+import time
+
+port = int(sys.argv[1])
+try:
+    sock = socket.create_connection(("127.0.0.1", port), timeout=2)
+except OSError:
+    raise SystemExit(0)
+sock.sendall(b"system_powerdown\n")
+time.sleep(0.2)
+sock.close()
+PY
+    for _ in $(seq 1 40); do
+      kill -0 "$QEMU_PID" 2>/dev/null || break
+      sleep 0.5
+    done
+    if kill -0 "$QEMU_PID" 2>/dev/null; then
+      kill "$QEMU_PID" 2>/dev/null || true
+    fi
     wait "$QEMU_PID" 2>/dev/null || true
   fi
 }
@@ -105,6 +125,11 @@ for _ in $(seq 1 15); do
 done
 if ! grep -q "HDMI display active" "$LOG_PATH"; then
   echo "HDMI display did not start" >&2
+  tail -n 120 "$LOG_PATH" >&2 || true
+  exit 1
+fi
+if ! grep -q "HDMI display unblanked" "$LOG_PATH"; then
+  echo "HDMI display stayed blanked" >&2
   tail -n 120 "$LOG_PATH" >&2 || true
   exit 1
 fi

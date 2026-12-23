@@ -50,8 +50,8 @@ class Store:
         }
 
     def _load(self, mac: str | None) -> None:
-        if self.path.is_file():
-            loaded = json.loads(self.path.read_text(encoding="utf-8"))
+        loaded = self._read_json(self.path)
+        if isinstance(loaded, dict):
             base = self._defaults(mac)
             base.update(loaded)
             if mac:
@@ -61,12 +61,34 @@ class Store:
             self.state = self._defaults(mac)
             self.save()
 
+    def _read_json(self, path: Path) -> Any:
+        if not path.is_file():
+            return None
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        if not text:
+            return None
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return None
+
     def save(self) -> None:
         with self._lock:
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.state, indent=2) + "\n", encoding="utf-8")
+            with open(tmp, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(self.state, indent=2) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
             os.chmod(tmp, 0o600)
             tmp.replace(self.path)
+            dir_fd = os.open(self.state_dir, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
 
     @property
     def mac(self) -> str:
@@ -98,13 +120,14 @@ class Store:
         self.save()
 
     def save_configure(self, body: dict[str, Any]) -> None:
-        self.configure_path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+        with open(self.configure_path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(body, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(self.configure_path, 0o600)
 
     def load_configure(self) -> dict[str, Any]:
-        if not self.configure_path.is_file():
-            return {}
-        data = json.loads(self.configure_path.read_text(encoding="utf-8"))
+        data = self._read_json(self.configure_path)
         return data if isinstance(data, dict) else {}
 
     def factory_reset(self) -> None:

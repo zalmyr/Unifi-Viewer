@@ -50,6 +50,9 @@ def test_blit_writes_bgrx_framebuffer(tmp_path: Path):
     fb.open()
     try:
         fb.blit(image)
+        # A regular file is not a framebuffer, so unblank reports failure
+        # and leaves the written pixels alone.
+        assert fb.unblank() is False
     finally:
         fb.close()
     assert device.read_bytes() == packed

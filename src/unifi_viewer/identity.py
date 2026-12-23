@@ -38,7 +38,7 @@ def ensure_certificate(state_dir: Path) -> tuple[Path, Path]:
     state_dir.mkdir(parents=True, exist_ok=True)
     cert_path = state_dir / "device.crt"
     key_path = state_dir / "device.key"
-    if cert_path.is_file() and key_path.is_file():
+    if _certificate_usable(cert_path, key_path):
         return cert_path, key_path
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -68,9 +68,31 @@ def ensure_certificate(state_dir: Path) -> tuple[Path, Path]:
     fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as handle:
         handle.write(key_bytes)
-    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    os.chmod(cert_path, 0o644)
+        handle.flush()
+        os.fsync(handle.fileno())
+    cert_bytes = cert.public_bytes(serialization.Encoding.PEM)
+    fd = os.open(cert_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(cert_bytes)
+        handle.flush()
+        os.fsync(handle.fileno())
     return cert_path, key_path
+
+
+def _certificate_usable(cert_path: Path, key_path: Path) -> bool:
+    try:
+        cert_bytes = cert_path.read_bytes()
+        key_bytes = key_path.read_bytes()
+    except OSError:
+        return False
+    if b"BEGIN CERTIFICATE" not in cert_bytes or b"BEGIN" not in key_bytes:
+        return False
+    try:
+        serialization.load_pem_private_key(key_bytes, password=None)
+        x509.load_pem_x509_certificate(cert_bytes)
+    except ValueError:
+        return False
+    return True
 
 
 def new_anonymous_id() -> str:
