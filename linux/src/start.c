@@ -42,7 +42,10 @@ void plat_basic_video(void) {                                           /* a gra
 }
 static void plat_reboot(void) { logf_("Restarting the PC"); log_save(1); sync(); mount(0, MNT, 0, MS_REMOUNT | MS_RDONLY, 0); reboot(RB_AUTOBOOT); for (;;) sleep(1); }
 void plat_restart(void) { log_save(1); sync(); _exit(42); }
-static int plat_key(void) { char c = 0; return keyfd >= 0 && read(keyfd, &c, 1) == 1 ? c : 0; }
+static int plat_key(void) {                                             /* 27: Esc, 1: a key without a character (arrows and such also begin with 27) */
+    char c = 0, x[16]; if (keyfd < 0 || read(keyfd, &c, 1) != 1) return 0;
+    return c == 27 && read(keyfd, x, sizeof x) > 0 ? 1 : c;
+}
 
 /* ---- files: the same \UVIEW\... names as before, on the mounted drive ---- */
 static int upath(char *o, const char *root, const CHAR16 *p) { size_t n = strlen(root); if (n > 200) return 0; memcpy(o, root, n); for (; *p && n < 398; p++) o[n++] = *p == '\\' ? '/' : (char)*p; o[n] = 0; return 1; }
@@ -85,8 +88,9 @@ static int find_boot(uint32_t want, long long start) {
     closedir(d); return hit;
 }
 static void drive(void) {
-    char i[512] = "", p[64]; int fd = open("/uvboot/info", O_RDONLY | O_CLOEXEC); if (fd >= 0) { ssize_t n = read(fd, i, 511); i[n > 0 ? n : 0] = 0; close(fd); }
+    char i[1024] = "", p[64]; int fd = open("/uvboot/info", O_RDONLY | O_CLOEXEC); if (fd >= 0) { ssize_t n = read(fd, i, 1023); i[n > 0 ? n : 0] = 0; close(fd); }
     const char *c = strstr(i, "vbr="), *s = strstr(i, "start="), *l = strstr(i, "loader=1"); via_loader = l != 0;
+    const char *f = strstr(i, "path="); if (f) { size_t k = 0; for (f += 5; *f && *f != '\n' && k < 199; f++) loader_path[k++] = (CHAR16)*f; loader_path[k] = 0; }
     if (!c) { logf_("Not started from a UniFi Viewer drive"); return; }
     uint32_t want = (uint32_t)strtoul(c + 4, 0, 16); long long st = s ? atoll(s + 6) : -1; uint64_t t0 = now_ms();
     while (!find_boot(want, st) && now_ms() - t0 < 25000) usleep(100000);

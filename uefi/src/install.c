@@ -64,6 +64,20 @@ int update_back(char *msg, size_t cap) {                                /* swaps
 }
 void update_confirm(void) { char *t; size_t n; if (file_read(boot_root, APP L"trial.txt", &t, &n)) { free(t); file_delete(boot_root, APP L"trial.txt"); logf_("This version is working; update confirmed"); } }
 
+void update_restart_ok(void) { char *t; size_t n; if (file_read(boot_root, APP L"trial.txt", &t, &n)) { free(t); file_write(boot_root, APP L"trial.txt", "0", 1); } }
+
+/* Our loader on this drive: the file that started us, or else the usual names. On a drive shared with other programs
+ * \EFI\BOOT\BOOTX64.EFI can be somebody else's, so look inside: only our loader has "uvload" and is not the viewer itself. */
+static const CHAR16 *own_loader(void) {
+    static const char mark[] = "u\0v\0l\0o\0a\0d"; const CHAR16 *c[3] = {loader_path, LDR, DEFBOOT};
+    for (int i = 0; i < 3; i++) {
+        char *d; size_t n; int ok = 0; if (!c[i][0] || !file_read(boot_root, c[i], &d, &n)) continue;
+        if (n > 4096 && n < 1u << 20 && d[0] == 'M' && d[1] == 'Z') for (size_t k = 0; !ok && k + 12 < n; k++) ok = d[k] == 'u' && !memcmp(d + k, mark, 12);
+        ok = ok && !pe_ok(d, n); free(d); if (ok) return c[i];
+    }
+    return 0;
+}
+
 #ifdef UV_LINUX
 #include "../../linux/src/install_linux.c"
 #else
@@ -195,6 +209,7 @@ int install_run(const char *id, int erase, const char *confirm, char *msg, size_
     scan(); Drv *d = 0; for (int i = 0; i < ndv; i++) if (!strcmp(dv[i].id, id)) d = &dv[i];
     if (!d) { scpy(msg, "That drive is not there any more.", cap); return 0; }
     if (d->boot) { scpy(msg, "That is the drive it is running from now.", cap); return 0; }
+    const CHAR16 *ls = own_loader(); if (!ls) { scpy(msg, "The viewer's own loader is not on this drive, so nothing was changed. Copy the release files onto it again.", cap); return 0; }
 #ifdef UV_LINUX
     char part[32]; scpy(part, d->esp, 32);
 #define NOPART !part[0]
@@ -225,7 +240,6 @@ int install_run(const char *id, int erase, const char *confirm, char *msg, size_
     if (drive_room(r) < install_need() / 2) file_delete(r, APP L"previous.efi");
 #endif
     file_mkdir(r, L"\\EFI"); file_mkdir(r, L"\\EFI\\UVIEW"); file_mkdir(r, L"\\UVIEW"); file_mkdir(r, L"\\UVIEW\\app");
-    const CHAR16 *ls = has(boot_root, LDR) ? LDR : DEFBOOT;
     int ok = copy(r, ls, LDR) && copy(r, APP L"current.efi", APP L"current.efi");
     if (ok && !has(r, DEFBOOT)) { file_mkdir(r, L"\\EFI\\BOOT"); copy(r, ls, DEFBOOT); }     /* never replaces another system's */
     if (ok) { file_delete(r, APP L"trial.txt"); store_copy_to(r); gpu_copy_to(r); }

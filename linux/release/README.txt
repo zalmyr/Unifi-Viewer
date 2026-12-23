@@ -45,6 +45,10 @@ INTERNAL DRIVE
   Next to Windows it needs 70 MB free on the drive's boot partition, often more than there is: Windows usually makes it only 100 MB.
   Erase and install removes Windows and everything else on that drive.
 
+KEYBOARD (not needed)
+  I shows the address, PIN and log. Esc, then Enter, restarts the PC, for example to get back to the menu of a stick
+  with several programs. Without Enter the question goes away after 15 seconds.
+
 IF SOMETHING IS WRONG
   A new version that doesn't start is replaced by the one before it, after a few restarts.
   Settings page, Update, "Go back to the version before" does the same by hand.

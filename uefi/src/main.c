@@ -1,6 +1,6 @@
 #include "uv.h"
 #include <stdarg.h>
-EFI_FILE_HANDLE boot_root; int via_loader;
+EFI_FILE_HANDLE boot_root; int via_loader; CHAR16 loader_path[200];
 static int64_t epoch0; static uint64_t reboot_at;
 #ifdef UV_LINUX
 #include <time.h>
@@ -97,6 +97,13 @@ static void draw_info(void) {
     gfx_flush(x, y, w, h);
 }
 
+static void draw_ask(void) {
+    int u = MAX(12, SH / 40), w = u * 26, h = u * 6, x = (SW - w) / 2, y = (SH - h) / 2; const char *a = "Restart this PC?", *b = "Enter: restart      Any other key: cancel";
+    gfx_rect(x, y, w, h, 0x1c2129);
+    gfx_text((SW - gfx_text_w(u * 3 / 2, a)) / 2, y + u * 5 / 2, u * 3 / 2, 0xffffff, a); gfx_text((SW - gfx_text_w(u, b)) / 2, y + u * 9 / 2, u, 0xc4ccd8, b);
+    gfx_flush(x, y, w, h);
+}
+
 static int guard; static void run(void);
 #define GUARD UVDIR L"starting.txt"
 #ifdef UV_LINUX
@@ -105,12 +112,12 @@ static int guard; static void run(void);
 static void plat_dog(void) { BS->SetWatchdogTimer(120, 0x10000, 0, 0); }
 static void plat_reboot(void) { RS->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, 0); }
 static void plat_idle(void) { BS->Stall(200); }
-static int plat_key(void) { EFI_INPUT_KEY k; return ST->ConIn && ST->ConIn->ReadKeyStroke(ST->ConIn, &k) == EFI_SUCCESS ? k.UnicodeChar : 0; }
+static int plat_key(void) { EFI_INPUT_KEY k; return ST->ConIn && ST->ConIn->ReadKeyStroke(ST->ConIn, &k) == EFI_SUCCESS ? k.UnicodeChar ? k.UnicodeChar : k.ScanCode == 0x17 ? 27 : 1 : 0; }   /* 27: Esc, 1: a key without a character */
 static void kernel_log(void) { }
 #endif
 static int guard;                                                       /* 1: remove the marker once we have been up for a while; 2: keep it */
 static void run(void) {
-    uint64_t dog = 0, tick = 0, info_until = 0, look = 0, start = now_ms(); int confirmed = 0, first = 1, force = 1, was = -1;
+    uint64_t dog = 0, tick = 0, info_until = 0, ask_until = 0, look = 0, start = now_ms(); int confirmed = 0, first = 1, force = 1, was = -1;
     for (;;) {
         uint64_t n = now_ms();
         if (n >= dog) { if (video_healthy()) plat_dog(); else { logf_("A video core stopped; restarting"); reboot_in(0); } dog = n + 5000; }
@@ -121,11 +128,21 @@ static void run(void) {
         STEP("network", net_poll) STEP("Protect", protect_poll) STEP("settings page", web_poll) STEP("cameras", video_poll)
         if (first) { first = 0; starting = 0; logf_("Started"); log_save(1); }
         if (n >= look) { look = n + 2000; if (gfx_check()) force = 1; }
-        int key = plat_key(); if (key == 'i' || key == 'I') { info_until = info_until ? 0 : n + 60000; force = 1; }
+        int key = plat_key();
+        if (ask_until && (key || n > ask_until)) {
+            ask_until = 0; force = 1;
+            if (key == '\r' || key == '\n') {                          /* a restart somebody asked for is not a failed start */
+                logf_("Restart asked for on the keyboard");
+                if (guard == 1) file_delete(boot_root, GUARD);
+                if (!confirmed) update_restart_ok();
+                log_save(1); plat_reboot();
+            }
+        } else if (key == 27) { ask_until = n + 15000; info_until = 0; force = 1; }
+        else if (key == 'i' || key == 'I') { info_until = info_until ? 0 : n + 60000; force = 1; }
         if (info_until && n > info_until) { info_until = 0; force = 1; }
-        int show = info_until != 0, mode = video_slots() ? 1 : 0;
+        int show = ask_until || info_until, mode = video_slots() ? 1 : 0;
         if (mode != was) { was = mode; force = 1; }
-        if (show) { if (force || n > tick) { tick = n + 1000; draw_info(); } }
+        if (show) { if (force || n > tick) { tick = n + 1000; if (ask_until) draw_ask(); else draw_info(); } }
         else if (mode) { if (force) { gfx_rect(0, 0, SW, SH, 0); gfx_flush(0, 0, SW, SH); } video_draw(force); }
         else if (force || n > tick) { tick = n + 1000; draw_status(); }
         force = 0; log_save(0);
@@ -154,6 +171,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
 
     static EFI_GUID gl = EFI_LOADED_IMAGE_PROTOCOL_GUID; EFI_LOADED_IMAGE *li = 0;
     if (BS->HandleProtocol(img, &gl, (void **)&li) == EFI_SUCCESS) { boot_dev = li->DeviceHandle; via_loader = li->LoadOptions && li->LoadOptionsSize >= 14 && !memcmp(li->LoadOptions, L"uvload", 14); }
+    if (via_loader && BS->HandleProtocol(li->ParentHandle, &gl, (void **)&li) == EFI_SUCCESS && li->FilePath) {      /* the loader's own file; it can have any name on a drive shared with other programs */
+        size_t k = 0; for (const uint8_t *p = (const uint8_t *)li->FilePath; p[0] != 0x7F; p += p[2] | p[3] << 8) {
+            int l = p[2] | p[3] << 8; if (l < 4) break; if (p[0] != 4 || p[1] != 4) continue;
+            for (int i = 4; i + 1 < l; i += 2) { CHAR16 c = p[i] | p[i + 1] << 8; if (!c) break; if (i == 4 && c != '\\' && k < 198) loader_path[k++] = '\\'; if (k < 199 && !(c == '\\' && k && loader_path[k - 1] == '\\')) loader_path[k++] = c; }
+        }
+        loader_path[k] = 0;
+    }
     boot_root = open_root(boot_dev);
     file_mkdir(boot_root, L"\\UVIEW");
     char *rb; size_t rn; if (file_read(boot_root, UVDIR L"app\\rolledback.txt", &rb, &rn)) { free(rb); file_delete(boot_root, UVDIR L"app\\rolledback.txt"); logf_("The last update did not start; went back to the previous version"); }

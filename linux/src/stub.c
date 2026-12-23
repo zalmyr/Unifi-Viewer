@@ -35,9 +35,9 @@ static EFI_STATUS EFIAPI load(LF2 *t, EFI_DEVICE_PATH *p, BOOLEAN pol, UINTN *n,
 static LF2 lf2 = {load};
 static struct { UINT8 t, s, l[2]; EFI_GUID g; UINT8 e[4]; } __attribute__((packed)) lfp = {4, 3, {20, 0}, {0x5568e427, 0x68fc, 0x4f3d, {0xac, 0x74, 0xca, 0x55, 0x52, 0x31, 0xcc, 0x68}}, {0x7f, 0xff, 4, 0}};
 
-static char info[256]; static UINTN in;
-static void put(const char *s) { while (*s && in < 250) info[in++] = *s++; }
-static void putn(UINT64 v) { char b[24]; int i = 24; do b[--i] = (char)('0' + v % 10); while (v /= 10); while (i < 24 && in < 250) info[in++] = b[i++]; }
+static char info[512]; static UINTN in;
+static void put(const char *s) { while (*s && in < 500) info[in++] = *s++; }
+static void putn(UINT64 v) { char b[24]; int i = 24; do b[--i] = (char)('0' + v % 10); while (v /= 10); while (i < 24 && in < 500) info[in++] = b[i++]; }
 static void where(EFI_HANDLE dev) {
     static EFI_GUID gb = EFI_BLOCK_IO_PROTOCOL_GUID, gd = EFI_DEVICE_PATH_PROTOCOL_GUID; EFI_BLOCK_IO *b = 0; EFI_DEVICE_PATH *d = 0; void *s; UINT32 c = ~0u;
     if (BS->HandleProtocol(dev, &gb, (void **)&b) != EFI_SUCCESS || BS->AllocatePages(AllocateAnyPages, EfiLoaderData, 2, (EFI_PHYSICAL_ADDRESS *)&s) != EFI_SUCCESS || b->ReadBlocks(b, b->Media->MediaId, 0, b->Media->BlockSize, s) != EFI_SUCCESS) return;
@@ -59,7 +59,19 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *ST) {
     ST->RuntimeServices->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, 0);
 #endif
     if (BS->HandleProtocol(img, &gl, (void **)&li) != EFI_SUCCESS) return EFI_LOAD_ERROR;
-    if (li->LoadOptions && li->LoadOptionsSize >= 14 && !memcmp(li->LoadOptions, L"uvload", 14)) put("loader=1\n");
+    if (li->LoadOptions && li->LoadOptionsSize >= 14 && !memcmp(li->LoadOptions, L"uvload", 14)) {
+        EFI_LOADED_IMAGE *pl = 0; put("loader=1\n");                    /* and which file the loader is; it can have any name */
+        if (BS->HandleProtocol(li->ParentHandle, &gl, (void **)&pl) == EFI_SUCCESS && pl->FilePath) {
+            put("path="); for (UINT8 *p = (UINT8 *)pl->FilePath; p[0] != 0x7F; p += p[2] | p[3] << 8) {
+                int l = p[2] | p[3] << 8; if (l < 4) break; if (p[0] != 4 || p[1] != 4) continue;
+                for (int i = 4; i + 1 < l; i += 2) {
+                    int c = p[i] | p[i + 1] << 8; char s[2] = {(char)(c > 31 && c < 127 ? c : '?'), 0}; if (!c) break;
+                    if (i == 4 && c != '\\') put("\\"); if (c != '\\' || info[in - 1] != '\\') put(s);
+                }
+            }
+            put("\n");
+        }
+    }
     if (BS->HandleProtocol(li->DeviceHandle, &gs, (void **)&fs) != EFI_SUCCESS || fs->OpenVolume(fs, &root) != EFI_SUCCESS) root = 0;
     where(li->DeviceHandle);
     /* newer settings on the drive go into the firmware's memory, unless the drive came from another PC */

@@ -36,7 +36,7 @@ extern EFI_HANDLE IMG, boot_dev;
 EFI_FILE_HANDLE open_root(EFI_HANDLE dev);
 #endif
 extern EFI_FILE_HANDLE boot_root;
-extern int via_loader;
+extern int via_loader; extern CHAR16 loader_path[200];                 /* the file that started us, "" if not known */
 uint64_t now_ms(void);            /* since start */
 uint64_t epoch_ms(void);          /* wall clock */
 void epoch_set(uint64_t ms);
@@ -196,4 +196,5 @@ int install_run(const char *id, int erase, const char *confirm, char *msg, size_
 int update_back(char *msg, size_t cap);                                  /* the version before this one */
 int update_apply(const char *data, size_t n, char *msg, size_t cap);
 void update_confirm(void);
+void update_restart_ok(void);                                              /* a deliberate restart: don't count it against a new version */
 int install_is_internal(void);

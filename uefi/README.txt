@@ -9,6 +9,7 @@ Put it on a stick
 
 Settings page: http://<address on the screen>. It asks for the PIN shown on the screen.
 Press I on a keyboard to show the address, PIN and log at any time.
+Press Esc, then Enter, to restart the PC, for example to get back to the menu of a stick with several programs.
 
 Install on the PC's own drive
 Settings page > Install on this PC > Find drives.
