@@ -128,6 +128,7 @@ typedef struct {
     int nhosts, rotated, adopted, stream_port, volume;
     char *preferences;                                                  /* raw JSON */
     char pin[8], quality[8], decode[8]; int show_names;                            /* our own settings */
+    char protect_version[16];                                           /* the Viewport firmware we tell Protect we run; never our own version */
     char key_hex[1400];                                                 /* p q dp dq iq, 128 bytes each */
     char hw[13]; uint32_t gen;
 } Store;
@@ -146,6 +147,7 @@ void store_copy_to(EFI_FILE_HANDLE root);
 /* ---- protect.c ---- */
 void protect_poll(void);
 void protect_kick(void);
+void protect_fw_push(const char *uri);                                  /* Protect wants us to install this firmware */
 int protect_connected(void);
 const char *protect_err(void);
 const char *protect_host(void);                                         /* the console address in use */

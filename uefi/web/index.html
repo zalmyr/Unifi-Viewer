@@ -32,7 +32,7 @@ function say(t){$('msg').textContent=t;$('msg').style.display='block';clearTimeo
 async function post(p,b){try{const r=await fetch(p,{method:'POST',headers:{'X-Pin':$('pin').value.trim()},body:b instanceof Blob?b:JSON.stringify(b||{})});const j=await r.json();if(j.message)say(j.message);return j}catch(e){say('No answer from the viewer. Check that it is on and try again.');return{}}}
 async function refresh(){let s;try{s=await(await fetch('/api/status')).json()}catch(e){$('sub').textContent='Not reachable right now';return}
  $('name').textContent=s.name;const up=s.uptime>3600?Math.floor(s.uptime/3600)+' h':Math.floor(s.uptime/60)+' min';
- $('sub').textContent=[s.connected?'Connected to Protect':s.adopted?'Adopted, not connected':'Not adopted',s.error,'MAC '+s.mac,s.screen,s.cores+' video cores','up '+up,'version '+s.version].filter(Boolean).join(' · ');
+ $('sub').textContent=[s.connected?'Connected to Protect':s.adopted?'Adopted, not connected':'Not adopted',s.error,'MAC '+s.mac,s.screen,s.cores+' video cores','up '+up,'version '+s.version,s.protect_version&&'Protect sees Viewport '+s.protect_version].filter(Boolean).join(' · ');
  $('where').textContent=s.internal?'Running from the internal drive.':'Running from a USB stick. Installing copies the app, the adoption and the settings to the PC\'s own drive.';
  if(!loaded){$('q').value=s.quality;$('names').checked=s.show_names;$('dec').value=s.decode;$('decl').hidden=!s.linux;loaded=true}
  $('back').hidden=!s.can_go_back;

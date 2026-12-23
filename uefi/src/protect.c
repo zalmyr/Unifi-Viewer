@@ -1,8 +1,6 @@
 /* The Protect side: discovery (UDP 10001), adoption (HTTPS 8080) lives in web.c, and the UCP4 control channel (WSS 7442). */
 #include "uv.h"
-#define VERSION "1.4.34"
 #define GUID_STR "1385fe74-06ad-496f-933e-c1785e3d7947"
-#define DISC_FW "UPV.qcs605.v1.4.34.0.6164b50a1.261105.0544"
 
 static Ws ws; static int target, connected, kicked; static uint64_t retry_at, reset_at; static char err[128], seen[65];
 typedef struct { char id[33]; void (*cb)(void *, int, Json *, const char *); void *arg; uint64_t until; } Pend;
@@ -12,6 +10,25 @@ int protect_connected(void) { return connected; }
 const char *protect_err(void) { return err; }
 static char host_now[16];
 const char *protect_host(void) { return host_now; }
+
+/* ---- the Viewport firmware version, as Protect sees it ----
+ * Protect's "update" is only a link, such as .../574c-android-1.4.39-82279260-....zip. A real Viewport installs it, restarts
+ * and reports the new version; we take the version out of the file name, report that from then on, and reconnect. */
+static uint64_t fw_at;
+void protect_fw_push(const char *uri) {
+    const char *f = uri ? uri : "", *end = f + strcspn(f, "?#"); char v[16] = "";
+    for (const char *p = f; p < end; p++) if (*p == '/') f = p + 1;
+    for (const char *p = f; p < end && !v[0]; p++) {
+        if (*p < '0' || *p > '9' || (p > f && ((p[-1] >= '0' && p[-1] <= '9') || p[-1] == '.'))) continue;
+        const char *q = p; int dots = 0;
+        while (q < end && ((*q >= '0' && *q <= '9') || (*q == '.' && q + 1 < end && q[1] >= '0' && q[1] <= '9'))) dots += *q++ == '.';
+        if (dots == 2 && q - p < 16) { memcpy(v, p, q - p); v[q - p] = 0; }
+    }
+    if (!v[0]) { logf_("Protect sent an update without a version in its name: %.90s", *f ? f : "(no link)"); return; }
+    if (strcmp(v, S.protect_version)) { scpy(S.protect_version, v, 16); store_save(); }
+    logf_("Protect sent Viewport firmware %s; it now sees us as %s", v, v);
+    fw_at = now_ms() + 10000;                                           /* long enough for "updating" to show, then come back as if restarted */
+}
 
 /* ---- discovery ---- */
 static size_t tlv(uint8_t *o, int k, const void *d, size_t n) { o[0] = (uint8_t)k; o[1] = (uint8_t)(n >> 8); o[2] = (uint8_t)n; memcpy(o + 3, d, n); return n + 3; }
@@ -24,9 +41,10 @@ static void discovery(void) {
     for (int guard = 0; guard < 8 && (n = udp_recv(b, sizeof b, src, &port)) >= 0; guard++) {
         if (n != 4 || memcmp(b, probe, 4)) continue;
         if (!(src[0] == 10 || (src[0] == 172 && (src[1] & 0xF0) == 16) || (src[0] == 192 && src[1] == 168) || (src[0] == 169 && src[1] == 254))) continue;
+        char fw[64]; snprintf(fw, sizeof fw, "UPV.qcs605.v%s.0.%s", S.protect_version, strcmp(S.protect_version, "1.4.34") ? "0cc4dfa22.261130.1221" : "6164b50a1.261105.0544");
         uint8_t o[600], mi[10], u[16], f[4]; size_t k = 4; uint32_t up = (uint32_t)(now_ms() / 1000);
         hex_dec(S.mac, mi, 6); memcpy(mi + 6, my_ip, 4);
-        k += tlv(o + k, 1, mi, 6); k += tlv(o + k, 2, mi, 10); k += tlv(o + k, 3, DISC_FW, strlen(DISC_FW));
+        k += tlv(o + k, 1, mi, 6); k += tlv(o + k, 2, mi, 10); k += tlv(o + k, 3, fw, strlen(fw));
         f[0] = (uint8_t)(up >> 24); f[1] = (uint8_t)(up >> 16); f[2] = (uint8_t)(up >> 8); f[3] = (uint8_t)up; k += tlv(o + k, 0x0A, f, 4);
         k += tlv(o + k, 0x0B, "UP Viewport", 11); k += tlv(o + k, 0x0C, "UP Viewport", 11);
         f[0] = f[1] = f[2] = 0; f[3] = !S.adopted; k += tlv(o + k, 0x17, f, 4);
@@ -104,7 +122,8 @@ static void do_request(Json *h, Json *b) {
     }
     else if (!strcmp(act, "reboot")) reboot_in(1500);
     else if (!strcmp(act, "factoryReset")) reset_at = now_ms() + 1000;
-    else if (strcmp(act, "updateFirmware") && strcmp(act, "updateSoftware") && strcmp(act, "getSupportInfo") && strcmp(act, "enableUpdatesChannel")) logf_("Protect asked for \"%s\", which is not supported", act);
+    else if (!strcmp(act, "updateFirmware") || !strcmp(act, "updateSoftware")) protect_fw_push(json_str(b, "uri", 0));
+    else if (strcmp(act, "getSupportInfo") && strcmp(act, "enableUpdatesChannel")) logf_("Protect asked for \"%s\", which is not supported", act);
     respond(id, "{}");
 }
 static void on_message(const uint8_t *m, size_t n) {
@@ -142,6 +161,7 @@ static void drop(const char *why, int wait) {
 void protect_kick(void) { kicked = 1; }
 void protect_poll(void) {
     if (reset_at && now_ms() > reset_at) { reset_at = 0; factory_reset(); }
+    if (fw_at && now_ms() > fw_at) { fw_at = 0; kicked = 1; }
     if (!net_up) { if (ws.c) drop("network lost", 1000); return; }
     discovery();
     if (kicked) { kicked = 0; target = 0; if (ws.c) drop("reconnecting", 0); retry_at = 0; err[0] = 0; }
@@ -154,7 +174,7 @@ void protect_poll(void) {
             if (!parse_ip(S.adopted_from, ip, 0)) { target++; retry_at = now_ms() + 5000; return; }
         }
         Buf q = {0};
-        buf_fmt(&q, "Sec-WebSocket-Protocol: ucp4\r\nx-mode: 0\r\nx-type: UP Viewport\r\nx-ident: %s\r\nx-ip: %d.%d.%d.%d\r\nx-device-id: %s\r\nx-version: v" VERSION "\r\nx-adopted: %s\r\nx-guid: " GUID_STR "\r\nx-token: ", S.mac, my_ip[0], my_ip[1], my_ip[2], my_ip[3], S.anonymous_id, S.adopted ? "true" : "false");
+        buf_fmt(&q, "Sec-WebSocket-Protocol: ucp4\r\nx-mode: 0\r\nx-type: UP Viewport\r\nx-ident: %s\r\nx-ip: %d.%d.%d.%d\r\nx-device-id: %s\r\nx-version: v%s\r\nx-adopted: %s\r\nx-guid: " GUID_STR "\r\nx-token: ", S.mac, my_ip[0], my_ip[1], my_ip[2], my_ip[3], S.anonymous_id, S.protect_version, S.adopted ? "true" : "false");
         for (const char *t = S.token; *t; t++) if ((unsigned char)*t >= 32) buf_add(&q, t, 1);
         buf_str(&q, "\r\n");
         snprintf(host_now, 16, "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);

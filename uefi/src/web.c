@@ -40,7 +40,7 @@ static void adopt(Req *r, Json *b) {
     for (int i = 1; i < S.nhosts; i++) if (!strncmp(S.hosts[i], S.adopted_from, l) && (!S.hosts[i][l] || S.hosts[i][l] == ':')) { char t[80]; memcpy(t, S.hosts[i], 80); memmove(S.hosts[1], S.hosts[0], i * 80); memcpy(S.hosts[0], t, 80); break; }
     scpy(S.token, tok, sizeof S.token); scpy(S.protocol, json_str(b, "protocol", "wss"), sizeof S.protocol); scpy(S.nvr, json_str(b, "nvr", "UNKNOWN"), sizeof S.nvr);
     const char *c = json_str(b, "consoleId", ""); if (*c) scpy(S.console_id, c, sizeof S.console_id);
-    S.fingerprint[0] = 0; S.adopted = 0;
+    S.fingerprint[0] = 0; S.adopted = strcmp(S.protect_version, "1.4.34") != 0;   /* 1.4.39 counts as adopted from here on, 1.4.34 only once configured */
     store_save(); protect_kick(); logf_("Adoption request from %s", S.adopted_from);
     text(r, 200, "Success");
 }
@@ -74,10 +74,11 @@ static void mgmt(Req *r, const char *method, char *path, const char *hdr_auth, c
         Json *d = json_get(j, "device"); auth_rotate(json_get(d, "auth"));
         int v = (int)json_num(d, "volume", S.volume); if (v != S.volume) { S.volume = v; store_save(); }
         text(r, 200, "");
-    } else if (!strcmp(path, "/api/version")) { buf_str(&b, "{\"apk\":\"1.4.34\",\"codename\":\"protectbox\",\"base\":\"1.4.34\",\"incremental\":\"1.4.34\",\"version\":\"1.4.34\"}"); jbuf(r, &b); }
+    } else if (!strcmp(path, "/api/version")) { buf_fmt(&b, "{\"apk\":\"up-viewport-%s\",\"codename\":\"REL\",\"base\":\"8.1.0\",\"incremental\":\"%d\",\"version\":\"%s\"}", S.protect_version, 980 + atoi(strrchr(S.protect_version, '.') ? strrchr(S.protect_version, '.') + 1 : "0"), S.protect_version); jbuf(r, &b); }
     else if (!strcmp(path, "/api/services")) reply(r, 200, "application/json", "{'tv': true}", 12);
     else if (!strcmp(path, "/api/status")) text(r, 501, "Not Implemented");
-    else if (!strcmp(path, "/api/login") || !strcmp(path, "/api/logout") || !strcmp(path, "/api/update_fw")) text(r, 200, "");
+    else if (!strcmp(path, "/api/login") || !strcmp(path, "/api/logout")) text(r, 200, "");
+    else if (!strcmp(path, "/api/update_fw") || !strcmp(path, "/api/update")) { protect_fw_push(json_str(j, "uri", 0)); text(r, 200, ""); }
     else if (!strcmp(path, "/api/reboot")) { text(r, 200, "rebooting now"); reboot_in(2000); }
     else if (!strcmp(path, "/api/reset_image")) { factory_reset(); buf_str(&b, "{\"status\":\"performing factory reset\"}"); jbuf(r, &b); }
     else if (!strcmp(path, "/api/snapshot")) reply(r, 200, "image/png", "", 0);
@@ -90,7 +91,7 @@ static void mgmt(Req *r, const char *method, char *path, const char *hdr_auth, c
 /* ---- settings page ---- */
 static void status(Req *r) {
     Buf b = {0};
-    buf_str(&b, "{\"app\":\"unifi-viewer\",\"version\":\"" APP_VERSION "\",\"name\":"); buf_json(&b, S.name);
+    buf_str(&b, "{\"app\":\"unifi-viewer\",\"version\":\"" APP_VERSION "\",\"protect_version\":"); buf_json(&b, S.protect_version); buf_str(&b, ",\"name\":"); buf_json(&b, S.name);
     buf_fmt(&b, ",\"mac\":\"%s\",\"ip\":\"%d.%d.%d.%d\",\"adopted\":%s,\"connected\":%s,\"uptime\":%llu,\"screen\":\"%dx%d\",\"cores\":%d,\"memory_mb\":%d,\"settings_from\":\"%s\",\"quality\":\"%s\",\"show_names\":%s,\"internal\":%s,\"can_update\":%s,\"decode\":\"%s\",\"linux\":%s,\"can_go_back\":%s,\"error\":", S.mac, my_ip[0], my_ip[1], my_ip[2], my_ip[3], S.adopted ? "true" : "false", protect_connected() ? "true" : "false", (unsigned long long)(now_ms() / 1000), SW, SH, ncpu_video, (int)(heap_used() >> 20), store_from, S.quality, S.show_names ? "true" : "false", install_is_internal() ? "true" : "false", via_loader ? "true" : "false", S.decode, IS_LINUX ? "true" : "false", update_back(0, 0) ? "true" : "false");
     buf_json(&b, protect_err()); buf_str(&b, ",\"streams\":"); video_status(&b); buf_str(&b, ",\"log\":[");
     for (int i = 0; i < 40; i++) { const char *l = log_line(i); if (!*l) break; if (i) buf_str(&b, ","); buf_json(&b, l); }

@@ -32,7 +32,7 @@ static void defaults(void) {
     memset(&S, 0, sizeof S);
     scpy(S.username, "ubnt", 64); scpy(S.password, "ubnt", 128); scpy(S.protocol, "wss", 8); scpy(S.nvr, "UNKNOWN", 64);
     scpy(S.stream_protocol, "wss", 8); S.stream_port = 7446; S.volume = 50; scpy(S.name, "UP Viewport", 96);
-    scpy(S.quality, "auto", 8); scpy(S.decode, "auto", 8); S.show_names = 1;
+    scpy(S.quality, "auto", 8); scpy(S.decode, "auto", 8); S.show_names = 1; scpy(S.protect_version, "1.4.34", 16);
 }
 static void mac_from_hw(void) {                                        /* same PC -> same device, even with nothing saved */
     uint8_t m[6] = {0x74, 0x83, 0xC2};
@@ -41,7 +41,7 @@ static void mac_from_hw(void) {                                        /* same P
 }
 static void fresh_identity(void) { uuid_new(S.anonymous_id); uuid_new(S.player_id); uint8_t r[4]; rnd(r, 4); snprintf(S.pin, 8, "%06u", (*(uint32_t *)r) % 1000000); }
 
-#define STRS(X) X(mac) X(anonymous_id) X(player_id) X(username) X(password) X(token) X(protocol) X(nvr) X(console_id) X(fingerprint) X(stream_protocol) X(name) X(last_update_id) X(adopted_from) X(pin) X(quality) X(decode) X(key_hex) X(hw)
+#define STRS(X) X(mac) X(anonymous_id) X(player_id) X(username) X(password) X(token) X(protocol) X(nvr) X(console_id) X(fingerprint) X(stream_protocol) X(name) X(last_update_id) X(adopted_from) X(pin) X(quality) X(decode) X(protect_version) X(key_hex) X(hw)
 #define NUMS(X) X(rotated) X(adopted) X(stream_port) X(volume) X(show_names) X(gen)
 static int load(const char *t, size_t n) {
     Json *j = json_parse(t, n);
@@ -110,7 +110,7 @@ void store_load(void) {
 void store_reset(void) {                                               /* keeps who we are, drops who adopted us */
     Store o = S; S.preferences = 0; defaults();
     memcpy(S.mac, o.mac, 13); memcpy(S.anonymous_id, o.anonymous_id, 37); memcpy(S.player_id, o.player_id, 37); memcpy(S.hw, o.hw, 13);
-    memcpy(S.key_hex, o.key_hex, sizeof S.key_hex); memcpy(S.pin, o.pin, 8); memcpy(S.quality, o.quality, 8); memcpy(S.decode, o.decode, 8); S.show_names = o.show_names; S.gen = o.gen;
+    memcpy(S.key_hex, o.key_hex, sizeof S.key_hex); memcpy(S.pin, o.pin, 8); memcpy(S.quality, o.quality, 8); memcpy(S.decode, o.decode, 8); memcpy(S.protect_version, o.protect_version, 16); S.show_names = o.show_names; S.gen = o.gen;
     free(o.preferences);
     file_delete(boot_root, SDIR L"configure.json");
     store_save();
@@ -129,7 +129,7 @@ void store_save_configure(const char *raw, size_t n) {
 int store_load_configure(char **o, size_t *n) { return file_read(boot_root, SDIR L"configure.json", o, n); }
 void store_info(Buf *b) {
     buf_str(b, "{\"mac\":"); buf_json(b, S.mac);
-    buf_fmt(b, ",\"type\":\"UP Viewport\",\"version\":\"1.4.34\",\"sw_version\":\"up-viewport-1.4.34\",\"uptime\":%llu,\"network\":{\"linkSpeedMbps\":1000}}", (unsigned long long)(now_ms() / 1000));
+    buf_fmt(b, ",\"type\":\"UP Viewport\",\"version\":\"%s\",\"sw_version\":\"up-viewport-%s\",\"uptime\":%llu,\"network\":{\"linkSpeedMbps\":1000}}", S.protect_version, S.protect_version, (unsigned long long)(now_ms() / 1000));
 }
 void store_copy_to(EFI_FILE_HANDLE root) {
     static const CHAR16 *f[] = {SDIR L"state.json", SDIR L"configure.json"};

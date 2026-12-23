@@ -1,5 +1,5 @@
 """Stand-in Protect console for QEMU tests: adopts the viewer, then serves moving H.264/H.265 cameras.
-usage: mock_console.py WORKDIR [--no-adopt] [--seconds N] [--cams N]"""
+usage: mock_console.py WORKDIR [--no-adopt] [--seconds N] [--cams N] [--push URI [--push-http]]"""
 import argparse, asyncio, json, ssl, subprocess, sys, time
 from pathlib import Path
 
@@ -13,6 +13,7 @@ from unifi_viewer.ucp4 import decode_message, make_request, make_response
 
 ap = argparse.ArgumentParser()
 ap.add_argument("dir"); ap.add_argument("--no-adopt", action="store_true"); ap.add_argument("--seconds", type=int, default=30); ap.add_argument("--cams", type=int, default=4)
+ap.add_argument("--push", help="send this firmware link once, as Protect's update button does"); ap.add_argument("--push-http", action="store_true", help="over port 8080 instead of the control channel")
 a = ap.parse_args(); D = Path(a.dir); D.mkdir(exist_ok=True)
 CAMS = [("cam-1", "Front Door", "h264", "640x360"), ("cam-2", "Driveway", "h265", "640x360"), ("cam-3", "Back Yard", "h264", "1280x720"), ("cam-4", "Lobby", "h264", "640x480")][: a.cams]
 log = {"control": [], "alias": [], "streams": [], "configured": 0}
@@ -41,13 +42,14 @@ async def main():
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(crt, key)
 
     async def control(ws):
-        h = ws.request.headers; log["control"].append({k: h.get(k) for k in ("x-type", "x-ident", "x-adopted", "x-token", "x-device-id", "x-ip")})
+        h = ws.request.headers; log["control"].append({k: h.get(k) for k in ("x-type", "x-ident", "x-adopted", "x-token", "x-device-id", "x-ip", "x-version")})
         m = decode_message(await ws.recv()); assert m.header["action"] == "getConsoleInfo"
         await ws.send(make_response(m.header["id"], {"consoleId": "11111111-1111-1111-1111-111111111111"}))
         _, w = make_request("configure", {"name": "Hall Viewport", "streamPort": 17446, "streamProtocol": "wss",
             "cameras": [{"id": i, "name": n, "videoCodec": c, "state": "CONNECTED", "channels": [{"id": 0, "width": int(s.split("x")[0]), "height": int(s.split("x")[1]), "fps": 15, "enabled": True}]} for i, n, c, s in CAMS],
             "liveview": {"slots": [{"cameras": [c[0]], "cycleMode": "off", "cycleInterval": 10} for c in CAMS]}})
         await ws.send(w)
+        if a.push and not a.push_http and len(log["control"]) == 1: await ws.send(make_request("updateFirmware", {"uri": a.push})[1])
         async for raw in ws:
             m = decode_message(raw)
             if m.header["type"] == "response": log["configured"] += 1
@@ -68,6 +70,7 @@ async def main():
                 r = await s.post(u + "info", json={"username": "ubnt", "password": "nope"}, ssl=False); assert r.status == 401
                 r = await s.post(u + "adopt", json={**cr, "hosts": ["10.0.2.2:17442"], "token": "adopt-token", "protocol": "wss", "auth": {"username": "admin", "passwordOld": "ubnt", "passwordNew": "s3cret"}}, ssl=False)
                 assert await r.text() == "Success"
+                if a.push_http: r = await s.post(u + "update_fw", json={**cr, "password": "s3cret", "uri": a.push}, ssl=False); assert r.status == 200
         await asyncio.sleep(a.seconds)
     async with aiohttp.ClientSession() as s:
         log["status"] = await (await s.get("http://127.0.0.1:18081/api/status")).json()

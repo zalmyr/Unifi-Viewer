@@ -36,6 +36,10 @@ HYPER-V (unifi-viewer.vhdx)
 
   Updates go through the settings page there too, with the same viewer.efi.
 
+FIRMWARE OFFERED BY PROTECT
+  Protect sees a normal Viewport and offers its firmware. Pressing Update there is fine: nothing is installed, the viewer
+  only tells Protect it now runs that version. Its own version is on the screen (key I) and on the settings page.
+
 INTERNAL DRIVE
   Settings page, Install on this PC. After that the stick can come out.
   Next to Windows it needs 70 MB free on the drive's boot partition, often more than there is: Windows usually makes it only 100 MB.

@@ -20,6 +20,10 @@ Update
 Settings page > Update > choose viewer.efi. If the new version doesn't start twice, the old one comes back.
 You can also copy the EFI and UVIEW folders over the old ones.
 
+Firmware offered by Protect
+Protect sees a normal Viewport and offers its firmware. Pressing Update there is fine: nothing is installed, the viewer
+only tells Protect it now runs that version. Its own version is on the screen (key I) and on the settings page.
+
 What is kept
 Adoption and settings are in UVIEW\state, which releases never contain. A second copy is in the PC's own
 firmware memory, so a wiped or brand-new stick on the same PC is still the same adopted Viewport.

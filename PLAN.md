@@ -183,7 +183,13 @@ Implication: a virtual Viewport needs a UBV-over-WebSocket client, or a translat
 - Adoption completes on `configure`, not on `/api/adopt`. Until then the device reports `x-adopted: false` and discovery `0x17 = 1`.
 - `factoryReset` (UCP4) and `/api/reset_image` trigger an Android master clear, which wipes prefs and adoption. A virtual device should clear its persisted adoption state, token, credentials and pinned fingerprint.
 - Persistence to keep across restarts: hosts, token, protocol, adopted flag, rotated credentials, pinned NVR fingerprint, stream port/protocol, console id, last update id, device name, and `configure.json`.
-- Version caveat: evidence is firmware 1.4.34 (built Nov 2026 UTC). Protect-side behaviour (which TLVs it insists on, whether it checks MAC OUI for Viewports) was not observed on the wire.
+- Firmware 1.4.39 (built Nov 30, 2026), compared with 1.4.34 by `tools/firmware/check.sh`:
+  - Same: control channel, stream address and connection, discovery reply, `set_inform`, sign-in, TLS trust.
+  - `is_adopted` is set by `/api/adopt` itself, so the first connection already sends `x-adopted: true`. The viewer does this once it reports 1.4.39.
+  - `/api/settings` is gone; `/api/debug` (signed), `/api/update` (same as `/api/update_fw`) and `/metrics` are new. The viewer keeps the first, answers `/api/update`, and leaves the others out.
+  - Discovery string: `UPV.qcs605.v1.4.39.0.0cc4dfa22.261130.1221`.
+- Firmware pushed by Protect is only a link (`{uri}`). The viewer downloads nothing: it takes the version from the file name, reports that version to Protect from then on, and reconnects.
+- Version caveat: the first evidence was firmware 1.4.34 (built Nov 2026 UTC). Protect-side behaviour (which TLVs it insists on, whether it checks MAC OUI for Viewports) was not observed on the wire.
 
 ## 3. How Viewport adoption differs from other UniFi flows
 
