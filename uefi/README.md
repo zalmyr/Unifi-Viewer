@@ -15,7 +15,7 @@ The files to copy are in [`release/`](release).
 | TCP/UDP on the firmware's network stack, TLS 1.2 (BearSSL), WebSocket | `src/net.c` |
 | TLS 1.3 client for the camera port, on BearSSL's primitives | `src/tls13.c`, test in `tests/tls13_test.c` |
 | Discovery and the UCP4 control channel | `src/protect.c` |
-| Adoption API (8080) and settings page (80) | `src/web.c`, `web/index.html` |
+| Adoption API (8080) and settings page (443) | `src/web.c`, `web/index.html` |
 | Stream client, H.264/H.265 decoding (FFmpeg), tiles | `src/video.c` |
 | Saved identity and adoption | `src/store.c` |
 | Updates, drive install | `src/install.c` |

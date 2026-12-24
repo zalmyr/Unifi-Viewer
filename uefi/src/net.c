@@ -278,6 +278,9 @@ static void conn_tls(Conn *c, const char *pin) {
         br_ssl_client_set_single_rsa(&c->u.cl, &cert, 1, &sk, br_rsa_pkcs1_sign_get_default());
     } else {
         br_ssl_server_init_full_rsa(&c->u.sv, &cert, 1, &sk);
+        static br_ssl_session_cache_lru lru; static uint8_t mem[4096]; static int have;      /* a browser asks every few seconds; only the first time needs the slow part */
+        if (!have) { have = 1; br_ssl_session_cache_lru_init(&lru, mem, sizeof mem); }
+        br_ssl_server_set_cache(&c->u.sv, &lru.vtable);
         c->eng = &c->u.sv.eng;
     }
     br_ssl_engine_set_versions(c->eng, BR_TLS12, BR_TLS12);

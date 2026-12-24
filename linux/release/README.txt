@@ -43,10 +43,16 @@ FIRMWARE OFFERED BY PROTECT
 INTERNAL DRIVE
   Settings page, Install on this PC. After that the stick can come out.
   Next to Windows it needs 70 MB free on the drive's boot partition, often more than there is: Windows usually makes it only 100 MB.
-  Erase and install removes Windows and everything else on that drive.
+  Erase and install removes Windows and everything else on that drive. It asks for a code that is shown on the PC's screen.
+
+SETTINGS PAGE
+  https:// and the address on the screen. The browser warns once that it doesn't know the certificate; go ahead.
+  The first time, choose a password with the PIN shown on the screen. After that the PIN is gone and only the password works.
+  Forgot it? On the PC's keyboard press I, then R, then Enter, and choose a new one.
+  It signs out half an hour after the last thing you did, and answers only the local network.
 
 KEYBOARD (not needed)
-  I shows the address, PIN and log. Esc, then Enter, restarts the PC, for example to get back to the menu of a stick
+  I shows the address and log. Esc, then Enter, restarts the PC, for example to get back to the menu of a stick
   with several programs. Without Enter the question goes away after 15 seconds.
 
 IF SOMETHING IS WRONG

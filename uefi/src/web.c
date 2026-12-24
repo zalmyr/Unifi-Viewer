@@ -1,6 +1,9 @@
 /* One small HTTP server for two ports: 8080 (HTTPS) is what Protect talks to for adoption,
- * 80 (plain HTTP) is our own settings page, protected by the PIN shown on the screen. */
+ * 443 (HTTPS) is our own settings page; 80 only sends browsers there.
+ * The page shows nothing before signing in. The PIN on the screen is only good for choosing the password, once.
+ * After that the password is the only way in, until somebody at the PC resets it with the keyboard. */
 #include "uv.h"
+#include "bearssl.h"
 #ifdef UV_LINUX
 #define RO ".section .rodata\n"
 #else
@@ -9,13 +12,14 @@
 __asm__(RO ".globl page_html\npage_html:\n.incbin \"web/index.html\"\n.globl page_end\npage_end:\n.byte 0\n.text\n");
 extern const char page_html[], page_end[];
 
-typedef struct { Conn *c; int mgmt, done; uint64_t t0; } Req;
-static Req rq[12]; static Listener *lm, *lw; static uint8_t lip[4]; static uint64_t lnext;
-static int bad_pins; static uint64_t locked;
+enum { MGMT, PAGE, HOP };
+typedef struct { Conn *c; int kind, done; uint64_t t0; } Req;
+static Req rq[12]; static Listener *ls[3]; static uint8_t lip[4]; static uint64_t lnext;
 
 static void reply(Req *r, int code, const char *type, const void *d, size_t n) {
     const char *m = code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 501 ? "Not Implemented" : "Error";
-    char h[256]; snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %llu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", code, m, type, (unsigned long long)n);
+    static const char guard[] = "X-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'\r\n";
+    char h[700]; snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %llu\r\nCache-Control: no-store\r\n%sConnection: close\r\n\r\n", code, m, type, (unsigned long long)n, r->kind == PAGE ? guard : "");
     conn_send(r->c, h, strlen(h)); conn_send(r->c, d, n); r->done = 1; r->t0 = now_ms();
 }
 static void text(Req *r, int code, const char *s) { reply(r, code, "text/plain; charset=utf-8", s, strlen(s)); }
@@ -97,23 +101,90 @@ static void status(Req *r) {
     for (int i = 0; i < 40; i++) { const char *l = log_line(i); if (!*l) break; if (i) buf_str(&b, ","); buf_json(&b, l); }
     buf_str(&b, "]}"); jbuf(r, &b);
 }
-static int pin_ok(Req *r, const char *pin) {
-    if (now_ms() < locked) { result(r, 0, "Too many wrong PINs. Try again in a few minutes."); return 0; }
-    size_t l = strlen(S.pin);
-    if (pin && !strncmp(pin, S.pin, l) && (pin[l] == '\r' || pin[l] == ' ')) { bad_pins = 0; return 1; }
-    if (++bad_pins >= 5) { bad_pins = 0; locked = now_ms() + 300000; }
-    result(r, 0, "Wrong PIN. It is shown on the screen; press I on a keyboard to see it.");
+/* ---- signing in ---- */
+#define ROUNDS 50000
+static struct { char id[33]; uint64_t used; } ses[4];
+static int wrong; static uint64_t locked;                               /* counted for everybody together, so more addresses don't give more tries */
+static int same(const char *a, const char *b, size_t n) { int d = 0; for (size_t i = 0; i < n; i++) d |= a[i] ^ b[i]; return !d; }
+static void stretch(const char *pw, const uint8_t salt[16], int rounds, uint8_t out[32]) {      /* PBKDF2-HMAC-SHA256, one block */
+    br_hmac_key_context k; br_hmac_context h; uint8_t u[32]; br_hmac_key_init(&k, &br_sha256_vtable, pw, strlen(pw));
+    br_hmac_init(&h, &k, 0); br_hmac_update(&h, salt, 16); br_hmac_update(&h, "\0\0\0\1", 4); br_hmac_out(&h, u); memcpy(out, u, 32);
+    for (int i = 1; i < rounds; i++) { br_hmac_init(&h, &k, 0); br_hmac_update(&h, u, 32); br_hmac_out(&h, u); for (int j = 0; j < 32; j++) out[j] ^= u[j]; }
+}
+static void password_set(const char *pw) {
+    uint8_t salt[16], h[32]; char a[33], b[65]; rnd(salt, 16); stretch(pw, salt, ROUNDS, h); hex_enc(salt, 16, a); hex_enc(h, 32, b);
+    snprintf(S.web_pass, sizeof S.web_pass, "%d$%s$%s", ROUNDS, a, b); store_save();
+}
+static int password_ok(const char *pw) {
+    uint8_t salt[16], h[32]; char s[33] = "", b[65]; const char *a = strchr(S.web_pass, '$'), *c = a ? strchr(a + 1, '$') : 0; int n = atoi(S.web_pass);
+    if (!c || c - a != 33 || strlen(c + 1) != 64 || n < 1 || n > 1000000) return 0;
+    memcpy(s, a + 1, 32); if (hex_dec(s, salt, 16) != 16) return 0;
+    stretch(pw, salt, n, h); hex_enc(h, 32, b); return same(b, c + 1, 64);
+}
+static int signed_in(const char *id, int touch) {                       /* half an hour after the last thing somebody did, not the page's own refreshing */
+    if (!id || strcspn(id, " \r\n") != 32) return 0;
+    for (int i = 0; i < 4; i++) if (ses[i].id[0] && now_ms() - ses[i].used < 1800000 && same(ses[i].id, id, 32)) { if (touch) ses[i].used = now_ms(); return i + 1; }
     return 0;
 }
-static void web(Req *r, const char *method, const char *path, const char *pin, const char *body, size_t n) {
+static void session(Req *r) {
+    int k = 0; for (int i = 1; i < 4; i++) if (!ses[i].id[0] || (ses[k].id[0] && ses[i].used < ses[k].used)) k = i;
+    uint8_t x[16]; rnd(x, 16); hex_enc(x, 16, ses[k].id); ses[k].used = now_ms(); wrong = 0; locked = 0;
+    Buf b = {0}; buf_fmt(&b, "{\"ok\":true,\"session\":\"%s\"}", ses[k].id); jbuf(r, &b);
+}
+static int may_try(Req *r) {
+    if (now_ms() >= locked) return 1;
+    int m = (int)((locked - now_ms() + 59999) / 60000); char t[100]; snprintf(t, sizeof t, "Too many wrong tries. Try again in %d minute%s.", m, m == 1 ? "" : "s"); result(r, 0, t); return 0;
+}
+static void refuse(Req *r, const char *msg) {
+    const uint8_t *p = conn_peer(r->c); logf_("Settings page: wrong PIN or password from %d.%d.%d.%d", p[0], p[1], p[2], p[3]);
+    if (++wrong >= 5) locked = now_ms() + 60000ull * MIN(60, 1 << MIN(wrong - 5, 6));       /* 1, 2, 4 ... 60 minutes */
+    result(r, 0, msg);
+}
+void web_password_reset(void) { S.web_pass[0] = 0; store_new_pin(); store_save(); memset(ses, 0, sizeof ses); wrong = 0; locked = 0; logf_("The settings password was reset at the PC"); }
+static void sign_in(Req *r, const char *path, Json *j, const char *id) {
+    const char *pw = json_str(j, "password", ""), *nw = json_str(j, "new", ""); int setup = !S.web_pass[0], in = signed_in(id, 1);
+    if (!strcmp(path, "/api/logout")) { if (in) memset(&ses[in - 1], 0, sizeof ses[0]); result(r, 1, "Signed out"); return; }
+    if (!may_try(r)) return;
+    if (!strcmp(path, "/api/login")) {
+        if (setup) result(r, 0, "Choose a password first.");
+        else if (strlen(pw) > 128 || !password_ok(pw)) refuse(r, "Wrong password.");
+        else session(r);
+        return;
+    }
+    if (strcmp(path, setup ? "/api/setup" : "/api/password")) { result(r, 0, setup ? "Choose a password first." : "A password is already set."); return; }
+    if (strlen(nw) < 8 || strlen(nw) > 128) { result(r, 0, "Use at least 8 characters."); return; }
+    if (setup) { const char *pin = json_str(j, "pin", ""); if (strlen(pin) != 6 || strlen(S.pin) != 6 || !same(pin, S.pin, 6)) { refuse(r, "Wrong PIN. It is shown on the PC's screen; press I on its keyboard to see it."); return; } }
+    else if (!in) { result(r, 0, "Sign in first."); return; }
+    else if (strlen(pw) > 128 || !password_ok(pw)) { refuse(r, "The current password is wrong."); return; }
+    password_set(nw); memset(ses, 0, sizeof ses); logf_("Settings page: new password"); session(r);
+}
+
+/* ---- erasing a drive needs somebody in front of the PC: a code on its screen, for that drive, for two minutes ---- */
+static struct { char code[8], drive[40], what[80]; uint64_t until; int tries; } wipe;
+const char *web_code(const char **what) { if (wipe.until && now_ms() > wipe.until) wipe.until = 0; *what = wipe.what; return wipe.until ? wipe.code : 0; }
+static int wipe_ok(Req *r, const char *drive, const char *code) {
+    const char *w; int on = web_code(&w) && !strcmp(wipe.drive, drive);
+    if (!*code) {
+        uint32_t x; rnd(&x, 4); snprintf(wipe.code, 8, "%06u", x % 1000000); scpy(wipe.drive, drive, sizeof wipe.drive); snprintf(wipe.what, sizeof wipe.what, "Code to erase %s", wipe.drive);
+        wipe.until = now_ms() + 120000; wipe.tries = 0; Buf b = {0}; buf_str(&b, "{\"ok\":false,\"need_code\":true}"); jbuf(r, &b); return 0;
+    }
+    if (!on) { result(r, 0, "That code has expired. Start again."); return 0; }
+    if (strlen(code) != 6 || !same(code, wipe.code, 6)) { if (++wipe.tries >= 3) wipe.until = 0; result(r, 0, wipe.until ? "Wrong code. Nothing was erased." : "Wrong code three times. Nothing was erased. Start again."); return 0; }
+    wipe.until = 0; return 1;
+}
+static void web(Req *r, const char *method, const char *path, const char *id, const char *body, size_t n) {
+    int in = signed_in(id, !strcmp(method, "POST"));
     if (!strcmp(method, "GET")) {
         if (!strcmp(path, "/")) reply(r, 200, "text/html; charset=utf-8", page_html, page_end - page_html);
+        else if (!strcmp(path, "/api/state")) { Buf b = {0}; buf_fmt(&b, "{\"app\":\"unifi-viewer\",\"setup\":%s,\"signed_in\":%s}", S.web_pass[0] ? "false" : "true", in ? "true" : "false"); jbuf(r, &b); }
+        else if (!strcmp(path, "/api/status") && !in) text(r, 401, "Sign in first");
         else if (!strcmp(path, "/api/status")) status(r);
         else text(r, 404, "Not Found");
         return;
     }
     if (strcmp(method, "POST")) { text(r, 400, "Bad request"); return; }
-    if (!pin_ok(r, pin)) return;
+    int door = !strcmp(path, "/api/login") || !strcmp(path, "/api/logout") || !strcmp(path, "/api/setup") || !strcmp(path, "/api/password");
+    if (!in && !door) { text(r, 401, "Sign in first"); return; }
     char msg[200] = "";
     if (!strcmp(path, "/api/update")) { int ok = update_apply(body, n, msg, sizeof msg); result(r, ok, msg); if (ok) reboot_in(2500); return; }
     if (!strcmp(path, "/api/back")) { int ok = update_back(msg, sizeof msg); result(r, ok, msg); if (ok) reboot_in(2500); return; }
@@ -122,6 +193,7 @@ static void web(Req *r, const char *method, const char *path, const char *pin, c
     if (!strcmp(path, "/api/drives")) { Buf b = {0}; install_list(&b); jbuf(r, &b); return; }
     Json *j = json_parse(n ? body : "{}", n ? n : 2);
     if (!j || j->type != 'o') result(r, 0, "Bad request");
+    else if (door) sign_in(r, path, j, id);
     else if (!strcmp(path, "/api/settings")) {
         const char *q = json_str(j, "quality", S.quality); char old[8]; memcpy(old, S.quality, 8);
         if (!strcmp(q, "auto") || !strcmp(q, "low") || !strcmp(q, "medium") || !strcmp(q, "high")) scpy(S.quality, q, 8);
@@ -135,7 +207,10 @@ static void web(Req *r, const char *method, const char *path, const char *pin, c
 #endif
         if (strcmp(old, S.quality)) { char *c; size_t cn; if (store_load_configure(&c, &cn)) { Json *k = json_parse(c, cn); if (k) { video_stop(); video_configure(k); json_free(k); } free(c); } }
         result(r, 1, "Saved");
-    } else if (!strcmp(path, "/api/install")) { int ok = install_run(json_str(j, "drive", ""), json_bool(j, "erase", 0), json_str(j, "confirm", ""), msg, sizeof msg); result(r, ok, msg); }
+    } else if (!strcmp(path, "/api/install")) {
+        const char *d = json_str(j, "drive", ""); int e = json_bool(j, "erase", 0);
+        if (!e || wipe_ok(r, d, json_str(j, "code", ""))) { int ok = install_run(d, e, d, msg, sizeof msg); result(r, ok, msg); }
+    }
     else text(r, 404, "Not Found");
     json_free(j);
 }
@@ -152,8 +227,9 @@ static void serve(Req *r) {
     size_t n; char *p = conn_in(r->c, &n), *e = 0;
     for (size_t i = 0; i + 4 <= n && i < 16384; i++) if (!memcmp(p + i, "\r\n\r\n", 4)) { e = p + i + 4; break; }
     if (e) {
+        if (r->kind == HOP) { char h[200]; int k = snprintf(h, sizeof h, "HTTP/1.1 302 Found\r\nLocation: https://%d.%d.%d.%d/\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", my_ip[0], my_ip[1], my_ip[2], my_ip[3]); conn_send(r->c, h, k); r->done = 1; r->t0 = now_ms(); return; }
         const char *cl = header(p, e, "content-length"); size_t want = cl ? (size_t)atoi(cl) : 0, have = n - (e - p);
-        if (want > (r->mgmt ? 1u << 18 : 64u << 20)) { text(r, 400, "Too large"); return; }
+        if (want > (r->kind == MGMT ? 1u << 18 : signed_in(header(p, e, "x-session"), 0) ? 64u << 20 : 4096)) { text(r, 400, "Too large"); return; }
         const char *te = header(p, e, "transfer-encoding"); Buf un = {0}; int ready = have >= want;
         if (te && !strncasecmp(te, "chunked", 7)) {
             char *q = e, *end = p + n; ready = 0;
@@ -162,22 +238,30 @@ static void serve(Req *r) {
         if (ready) {
             char m[8] = "", path[200] = ""; size_t k = strcspn(p, " "); scpy(m, p, MIN(k + 1, 8)); const char *u = p + k + 1; size_t ul = strcspn(u, " ?\r"); scpy(path, u, MIN(ul + 1, 200));
             const char *body = te ? (un.p ? un.p : "") : e; size_t bn = te ? un.n : want;
-            if (r->mgmt) mgmt(r, m, path, header(p, e, "authorization"), body, bn); else web(r, m, path, header(p, e, "x-pin"), body, bn);
+            if (r->kind == MGMT) mgmt(r, m, path, header(p, e, "authorization"), body, bn); else web(r, m, path, header(p, e, "x-session"), body, bn);
             buf_free(&un); return;
         }
         buf_free(&un);
         const char *x = header(p, e, "expect"); if (x && !have && !strncmp(x, "100", 3) && now_ms() - r->t0 < 1000) { conn_send(r->c, "HTTP/1.1 100 Continue\r\n\r\n", 25); r->t0 -= 1000; }
     } else if (n > 16384) { text(r, 400, "Bad request"); return; }
-    if (conn_state(r->c) == C_CLOSED || now_ms() - r->t0 > (e && !r->mgmt ? 180000 : 20000)) { conn_abort(r->c); r->c = 0; }
+    if (conn_state(r->c) == C_CLOSED || now_ms() - r->t0 > (e && r->kind == PAGE ? 180000 : 20000)) { conn_abort(r->c); r->c = 0; }
 }
+static int nearby(const uint8_t *a) { return a[0] == 10 || a[0] == 127 || (a[0] == 172 && (a[1] & 0xF0) == 16) || (a[0] == 192 && a[1] == 168) || (a[0] == 169 && a[1] == 254) || (a[0] == 100 && (a[1] & 0xC0) == 64); }
 void web_poll(void) {
+    static const int port[3] = {8080, 443, 80};
     for (int i = 0; i < 12; i++) if (rq[i].c) serve(&rq[i]);
     if (!net_up) return;
-    if ((lm || lw) && memcmp(lip, my_ip, 4)) { if (lm) listener_close(lm); if (lw) listener_close(lw); lm = lw = 0; }
-    if ((!lm || !lw) && now_ms() >= lnext) { lnext = now_ms() + 3000; memcpy(lip, my_ip, 4); if (!lm) lm = net_listen(8080, 1); if (!lw) lw = net_listen(80, 0); if (!lm || !lw) logf_("Could not open the web ports yet"); }
-    int slot = -1; for (int i = 0; i < 12; i++) if (!rq[i].c) slot = i;
-    for (int k = 0; k < 2 && slot >= 0; k++) {
-        Listener *l = k ? lw : lm; Conn *c = l ? net_accept(l) : 0;
-        if (c) { rq[slot].c = c; rq[slot].mgmt = !k; rq[slot].done = 0; rq[slot].t0 = now_ms(); break; }
+    int moved = memcmp(lip, my_ip, 4), shut = 0;
+    for (int k = 0; k < 3; k++) { if (ls[k] && moved) { listener_close(ls[k]); ls[k] = 0; } shut |= !ls[k]; }
+    if (shut && now_ms() >= lnext) {
+        lnext = now_ms() + 3000; memcpy(lip, my_ip, 4); int bad = 0;
+        for (int k = 0; k < 3; k++) if (!ls[k] && !(ls[k] = net_listen(port[k], k != HOP))) bad = 1;
+        if (bad) logf_("Could not open the web ports yet");
+    }
+    int slot = -1, pages = 0; for (int i = 0; i < 12; i++) if (!rq[i].c) slot = i; else pages += rq[i].kind != MGMT;
+    for (int k = 0; k < (pages < 8 ? 3 : 1) && slot >= 0; k++) {         /* browsers can't use up the places Protect needs */
+        Conn *c = ls[k] ? net_accept(ls[k]) : 0;
+        if (c && k != MGMT && !nearby(conn_peer(c))) { conn_abort(c); break; }          /* the settings page is for the local network */
+        if (c) { rq[slot].c = c; rq[slot].kind = k; rq[slot].done = 0; rq[slot].t0 = now_ms(); break; }
     }
 }

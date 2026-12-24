@@ -4,8 +4,9 @@ import argparse, asyncio, json, ssl, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parent.parent / "src")]
+sys.path[:0] = [str(HERE.parent.parent / "src"), str(HERE)]
 import aiohttp
+from page import page
 from websockets.asyncio.server import serve
 from unifi_viewer.identity import ensure_certificate
 from unifi_viewer.ubv import annexb_to_length_prefixed, encode_record
@@ -14,6 +15,7 @@ from unifi_viewer.ucp4 import decode_message, make_request, make_response
 ap = argparse.ArgumentParser()
 ap.add_argument("dir"); ap.add_argument("--no-adopt", action="store_true"); ap.add_argument("--seconds", type=int, default=30); ap.add_argument("--cams", type=int, default=4)
 ap.add_argument("--push", help="send this firmware link once, as Protect's update button does"); ap.add_argument("--push-http", action="store_true", help="over port 8080 instead of the control channel")
+ap.add_argument("--img", help="the stick image, to add the settings page's status to the result")
 a = ap.parse_args(); D = Path(a.dir); D.mkdir(exist_ok=True)
 CAMS = [("cam-1", "Front Door", "h264", "640x360"), ("cam-2", "Driveway", "h265", "640x360"), ("cam-3", "Back Yard", "h264", "1280x720"), ("cam-4", "Lobby", "h264", "640x480")][: a.cams]
 log = {"control": [], "alias": [], "streams": [], "configured": 0}
@@ -72,8 +74,7 @@ async def main():
                 assert await r.text() == "Success"
                 if a.push_http: r = await s.post(u + "update_fw", json={**cr, "password": "s3cret", "uri": a.push}, ssl=False); assert r.status == 200
         await asyncio.sleep(a.seconds)
-    async with aiohttp.ClientSession() as s:
-        log["status"] = await (await s.get("http://127.0.0.1:18081/api/status")).json()
+    if a.img: log["status"] = json.loads(await asyncio.to_thread(page, 18083, a.img, "status"))
     print(json.dumps(log, indent=1))
 
 asyncio.run(main())

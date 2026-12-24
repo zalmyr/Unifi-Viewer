@@ -127,7 +127,7 @@ typedef struct {
         console_id[64], fingerprint[65], stream_protocol[8], name[96], last_update_id[64], hosts[8][80], adopted_from[16];
     int nhosts, rotated, adopted, stream_port, volume;
     char *preferences;                                                  /* raw JSON */
-    char pin[8], quality[8], decode[8]; int show_names;                            /* our own settings */
+    char pin[8], web_pass[112], quality[8], decode[8]; int show_names;                            /* our own settings */
     char protect_version[16];                                           /* the Viewport firmware we tell Protect we run; never our own version */
     char key_hex[1400];                                                 /* p q dp dq iq, 128 bytes each */
     char hw[13]; uint32_t gen;
@@ -135,6 +135,7 @@ typedef struct {
 extern Store S;
 extern const char *store_from;                                          /* where the state came from at boot */
 void store_load(void);
+void store_new_pin(void);
 void store_save(void);
 void store_reset(void);
 int store_creds_ok(const char *u, const char *p);
@@ -191,6 +192,8 @@ void gfx_flush(int x, int y, int w, int h);
 
 /* ---- web.c, install.c ---- */
 void web_poll(void);
+const char *web_code(const char **what);                                /* a code to show on the screen now, or 0 */
+void web_password_reset(void);                                          /* from the PC's own keyboard */
 void install_list(Buf *b);
 int install_run(const char *id, int erase, const char *confirm, char *msg, size_t cap);
 int update_back(char *msg, size_t cap);                                  /* the version before this one */

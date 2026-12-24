@@ -39,9 +39,10 @@ static void mac_from_hw(void) {                                        /* same P
     if (my_mac[0] | my_mac[1] | my_mac[2] | my_mac[3] | my_mac[4] | my_mac[5]) memcpy(m + 3, my_mac + 3, 3); else rnd(m + 3, 3);
     hex_enc(m, 6, S.mac); for (char *p = S.mac; *p; p++) if (*p >= 'a') *p -= 32;
 }
-static void fresh_identity(void) { uuid_new(S.anonymous_id); uuid_new(S.player_id); uint8_t r[4]; rnd(r, 4); snprintf(S.pin, 8, "%06u", (*(uint32_t *)r) % 1000000); }
+void store_new_pin(void) { uint32_t r; rnd(&r, 4); snprintf(S.pin, 8, "%06u", r % 1000000); }
+static void fresh_identity(void) { uuid_new(S.anonymous_id); uuid_new(S.player_id); store_new_pin(); }
 
-#define STRS(X) X(mac) X(anonymous_id) X(player_id) X(username) X(password) X(token) X(protocol) X(nvr) X(console_id) X(fingerprint) X(stream_protocol) X(name) X(last_update_id) X(adopted_from) X(pin) X(quality) X(decode) X(protect_version) X(key_hex) X(hw)
+#define STRS(X) X(mac) X(anonymous_id) X(player_id) X(username) X(password) X(token) X(protocol) X(nvr) X(console_id) X(fingerprint) X(stream_protocol) X(name) X(last_update_id) X(adopted_from) X(pin) X(web_pass) X(quality) X(decode) X(protect_version) X(key_hex) X(hw)
 #define NUMS(X) X(rotated) X(adopted) X(stream_port) X(volume) X(show_names) X(gen)
 static int load(const char *t, size_t n) {
     Json *j = json_parse(t, n);
@@ -110,7 +111,7 @@ void store_load(void) {
 void store_reset(void) {                                               /* keeps who we are, drops who adopted us */
     Store o = S; S.preferences = 0; defaults();
     memcpy(S.mac, o.mac, 13); memcpy(S.anonymous_id, o.anonymous_id, 37); memcpy(S.player_id, o.player_id, 37); memcpy(S.hw, o.hw, 13);
-    memcpy(S.key_hex, o.key_hex, sizeof S.key_hex); memcpy(S.pin, o.pin, 8); memcpy(S.quality, o.quality, 8); memcpy(S.decode, o.decode, 8); memcpy(S.protect_version, o.protect_version, 16); S.show_names = o.show_names; S.gen = o.gen;
+    memcpy(S.key_hex, o.key_hex, sizeof S.key_hex); memcpy(S.pin, o.pin, 8); memcpy(S.web_pass, o.web_pass, sizeof S.web_pass); memcpy(S.quality, o.quality, 8); memcpy(S.decode, o.decode, 8); memcpy(S.protect_version, o.protect_version, 16); S.show_names = o.show_names; S.gen = o.gen;
     free(o.preferences);
     file_delete(boot_root, SDIR L"configure.json");
     store_save();

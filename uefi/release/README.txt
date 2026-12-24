@@ -7,14 +7,16 @@ Put it on a stick
 3. In the PC's BIOS: Secure Boot off, Network Stack on, CSM off. Boot from the stick.
 4. The screen shows "Ready to adopt". Adopt "UP Viewport" in UniFi Protect and give it a live view.
 
-Settings page: http://<address on the screen>. It asks for the PIN shown on the screen.
-Press I on a keyboard to show the address, PIN and log at any time.
+Settings page: https://<address on the screen>. The browser warns once that it doesn't know the certificate; go ahead.
+The first time, choose a password with the PIN shown on the screen. After that the PIN is gone and only the password works.
+Forgot it? On the PC's keyboard press I, then R, then Enter, and choose a new one.
+Press I on a keyboard to show the address and log at any time.
 Press Esc, then Enter, to restart the PC, for example to get back to the menu of a stick with several programs.
 
 Install on the PC's own drive
 Settings page > Install on this PC > Find drives.
 - "Add next to what is there" keeps the drive's contents and puts UniFi Viewer first in the boot menu.
-- "Erase and install" wipes the whole drive.
+- "Erase and install" wipes the whole drive. It asks for a code that is shown on the PC's screen.
 The adoption and settings go along. Take the stick out and restart.
 
 Update

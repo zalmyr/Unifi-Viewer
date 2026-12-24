@@ -69,7 +69,7 @@ void factory_reset(void) { logf_("Forgetting the adoption"); video_stop(); store
 
 /* ---- screens ---- */
 static void line(int *y, int px, uint32_t c, const char *s) { gfx_text((SW - gfx_text_w(px, s)) / 2, *y, px, c, s); *y += px * 17 / 10; }
-static void info_line(char *b, size_t n) { snprintf(b, n, "Settings page: http://%d.%d.%d.%d    PIN: %s", my_ip[0], my_ip[1], my_ip[2], my_ip[3], S.pin); }
+static void info_line(char *b, size_t n) { snprintf(b, n, "Settings page: https://%d.%d.%d.%d%s%s", my_ip[0], my_ip[1], my_ip[2], my_ip[3], S.web_pass[0] ? "" : "    PIN: ", S.web_pass[0] ? "" : S.pin); }
 static const char *starting;
 static void draw_status(void) {
     int u = SH / 36, y = SH * 3 / 10; char b[200];
@@ -91,15 +91,17 @@ void stage(const char *what) { starting = what; if (what) { logf_("%s", what); l
 static void draw_info(void) {
     int u = MAX(12, SH / 50), w = SW * 3 / 4, h = u * 18, x = (SW - w) / 2, y = (SH - h) / 2, t = y + u * 2; char b[200];
     gfx_rect(x, y, w, h, 0x1c2129);
-    info_line(b, 200); gfx_text(x + u, t, u * 5 / 4, 0xffffff, b); t += u * 2;
+    info_line(b, 200); int l = gfx_text(x + u, t, u * 5 / 4, 0xffffff, b);
+    if (S.web_pass[0]) gfx_text(x + u * 3 + l, t, u, 0x9aa4b2, "Forgot the password? Press R."); t += u * 2;
     snprintf(b, 200, "%s, version " APP_VERSION ", %dx%d, %d video core(s), settings from %s", S.name, SW, SH, ncpu_video, store_from); gfx_text(x + u, t, u, 0xc4ccd8, b); t += u * 2;
     for (int i = 7; i >= 0; i--) { gfx_text(x + u, t, u, 0x9aa4b2, log_line(i)); t += u * 8 / 5; }
     gfx_flush(x, y, w, h);
 }
 
-static void draw_ask(void) {
-    int u = MAX(12, SH / 40), w = u * 26, h = u * 6, x = (SW - w) / 2, y = (SH - h) / 2; const char *a = "Restart this PC?", *b = "Enter: restart      Any other key: cancel";
-    gfx_rect(x, y, w, h, 0x1c2129);
+static int ask;                                                         /* 1: restart, 2: settings password */
+static void draw_box(const char *a, const char *b) {
+    int u = MAX(12, SH / 40), w = u * 26, h = u * 6, x = (SW - w) / 2, y = (SH - h) / 2, e = MAX(2, u / 10);
+    gfx_rect(x, y, w, h, 0x4c9bff); gfx_rect(x + e, y + e, w - 2 * e, h - 2 * e, 0x1c2129);
     gfx_text((SW - gfx_text_w(u * 3 / 2, a)) / 2, y + u * 5 / 2, u * 3 / 2, 0xffffff, a); gfx_text((SW - gfx_text_w(u, b)) / 2, y + u * 9 / 2, u, 0xc4ccd8, b);
     gfx_flush(x, y, w, h);
 }
@@ -131,18 +133,22 @@ static void run(void) {
         int key = plat_key();
         if (ask_until && (key || n > ask_until)) {
             ask_until = 0; force = 1;
-            if (key == '\r' || key == '\n') {                          /* a restart somebody asked for is not a failed start */
+            if ((key == '\r' || key == '\n') && ask == 2) web_password_reset();
+            else if (key == '\r' || key == '\n') {                          /* a restart somebody asked for is not a failed start */
                 logf_("Restart asked for on the keyboard");
                 if (guard == 1) file_delete(boot_root, GUARD);
                 if (!confirmed) update_restart_ok();
                 log_save(1); plat_reboot();
             }
-        } else if (key == 27) { ask_until = n + 15000; info_until = 0; force = 1; }
+        } else if (key == 27) { ask = 1; ask_until = n + 15000; info_until = 0; force = 1; }
+        else if ((key == 'r' || key == 'R') && info_until && S.web_pass[0]) { ask = 2; ask_until = n + 15000; info_until = 0; force = 1; }
         else if (key == 'i' || key == 'I') { info_until = info_until ? 0 : n + 60000; force = 1; }
         if (info_until && n > info_until) { info_until = 0; force = 1; }
-        int show = ask_until || info_until, mode = video_slots() ? 1 : 0;
+        static int coded; const char *what, *code = web_code(&what); if (coded != !!code) { coded = !!code; force = 1; }
+        int show = code || ask_until || info_until, mode = video_slots() ? 1 : 0;
         if (mode != was) { was = mode; force = 1; }
-        if (show) { if (force || n > tick) { tick = n + 1000; if (ask_until) draw_ask(); else draw_info(); } }
+        if (show && force) { if (mode) { gfx_rect(0, 0, SW, SH, 0); gfx_flush(0, 0, SW, SH); video_draw(1); } else draw_status(); }      /* what was on top before must not stay */
+        if (show) { if (force || n > tick) { tick = n + 1000; if (code) draw_box(code, what); else if (ask_until) draw_box(ask == 2 ? "Reset the settings password?" : "Restart this PC?", ask == 2 ? "Enter: reset      Any other key: cancel" : "Enter: restart      Any other key: cancel"); else draw_info(); } }
         else if (mode) { if (force) { gfx_rect(0, 0, SW, SH, 0); gfx_flush(0, 0, SW, SH); } video_draw(force); }
         else if (force || n > tick) { tick = n + 1000; draw_status(); }
         force = 0; log_save(0);

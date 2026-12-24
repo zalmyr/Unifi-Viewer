@@ -10,11 +10,17 @@ p{margin:0 0 10px}.dim{color:var(--dim);font-size:14px}.bad{color:var(--bad)}.go
 label{display:block;margin:0 0 10px}select,input[type=text],input[type=password]{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;width:100%;max-width:320px;display:block;margin-top:4px}
 button{font:inherit;border:1px solid var(--acc);background:none;color:var(--acc);border-radius:6px;padding:8px 14px;margin:4px 8px 4px 0;cursor:pointer}button.warn{border-color:var(--bad);color:var(--bad)}button:disabled{opacity:.5}
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:6px 8px 6px 0;border-top:1px solid var(--line);vertical-align:top}.scroll{overflow-x:auto}
-pre{white-space:pre-wrap;font-size:12px;margin:0;max-height:260px;overflow:auto}#msg{position:sticky;top:0;padding:10px 14px;border-radius:0 0 8px 8px;background:var(--fg);color:var(--bg);display:none}
+pre{white-space:pre-wrap;font-size:12px;margin:0;max-height:260px;overflow:auto}[hidden]{display:none!important}#msg{position:sticky;top:0;padding:10px 14px;border-radius:0 0 8px 8px;background:var(--fg);color:var(--bg);display:none}
 </style></head><body><main>
 <div id="msg" role="status"></div>
 <h1 id="name">UniFi Viewer</h1><p class="dim" id="sub">Loading</p>
-<section><h2>PIN</h2><label>PIN shown on the screen (press I on a keyboard to see it)<input type="password" id="pin" inputmode="numeric" autocomplete="off"></label></section>
+<section id="gate" hidden><h2 id="gt"></h2><form id="gf"><p class="dim" id="gn"></p>
+<label id="pinl">PIN shown on the PC's screen (press I on its keyboard to see it)<input type="text" id="pin" inputmode="numeric" maxlength="6" autocomplete="off"></label>
+<label id="pwl"><span id="pwt">Password</span><input type="password" id="pw" autocomplete="current-password"></label>
+<label id="nwl">New password, at least 8 characters<input type="password" id="nw" autocomplete="new-password"></label>
+<label id="n2l">New password again<input type="password" id="n2" autocomplete="new-password"></label>
+<button id="go"></button><button id="no" type="button" hidden>Cancel</button></form></section>
+<div id="in" hidden>
 <section><h2>Cameras</h2><div class="scroll" id="cams"></div></section>
 <section><h2>Picture</h2>
 <label>Stream quality<select id="q"><option value="auto">Automatic (fits each tile)</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
@@ -22,15 +28,26 @@ pre{white-space:pre-wrap;font-size:12px;margin:0;max-height:260px;overflow:auto}
 <label><input type="checkbox" id="names"> Show camera names</label><button id="save">Save</button></section>
 <section><h2>Install on this PC</h2><p class="dim" id="where"></p><button id="look">Find drives</button><div id="drives"></div></section>
 <section><h2>Update</h2><p class="dim">Choose <b>viewer.efi</b> from a newer build. Adoption and settings are kept. If the new version doesn't start, the old one comes back by itself.</p><input type="file" id="file" accept=".efi"><p><button id="up">Update</button><button id="back" hidden>Go back to the version before</button></p></section>
-<section><h2>Device</h2><button id="boot">Restart</button><button id="forget" class="warn">Forget this Protect console</button></section>
+<section><h2>Device</h2><button id="boot">Restart</button><button id="chg">Change password</button><button id="out">Sign out</button><button id="forget" class="warn">Forget this Protect console</button></section>
 <section><h2>Log</h2><pre id="log"></pre></section>
+</div>
 </main><script>
 const $=i=>document.getElementById(i);let loaded=false;
 const el=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
-$('pin').value=sessionStorage.pin||'';$('pin').oninput=e=>sessionStorage.pin=e.target.value;
+let sid=sessionStorage.sid||'',gate='';
 function say(t){$('msg').textContent=t;$('msg').style.display='block';clearTimeout(say.t);say.t=setTimeout(()=>$('msg').style.display='none',9000)}
-async function post(p,b){try{const r=await fetch(p,{method:'POST',headers:{'X-Pin':$('pin').value.trim()},body:b instanceof Blob?b:JSON.stringify(b||{})});const j=await r.json();if(j.message)say(j.message);return j}catch(e){say('No answer from the viewer. Check that it is on and try again.');return{}}}
-async function refresh(){let s;try{s=await(await fetch('/api/status')).json()}catch(e){$('sub').textContent='Not reachable right now';return}
+async function post(p,b){try{const r=await fetch(p,{method:'POST',headers:{'X-Session':sid},body:b instanceof Blob?b:JSON.stringify(b||{})});if(r.status==401){enter();return{}}const j=await r.json();if(j.message)say(j.message);return j}catch(e){say('No answer from the viewer. Check that it is on and try again.');return{}}}
+function show(g){gate=g;$('gate').hidden=!g;$('in').hidden=!!g;if(!g)return;const s=g=='setup',c=g=='change';
+ $('gt').textContent=s?'Choose a password':c?'Change password':'Sign in';$('gn').textContent=s?'From now on this page opens only with this password.':c?'':'Forgot it? On the PC\'s keyboard press I, then R, then Enter.';
+ $('pinl').hidden=!s;$('pwl').hidden=s;$('pwt').textContent=c?'Current password':'Password';$('nwl').hidden=$('n2l').hidden=!s&&!c;$('no').hidden=!c;$('go').textContent=s?'Save password':c?'Change password':'Sign in';
+ ['pin','pw','nw','n2'].forEach(i=>$(i).value='');$(s?'pin':'pw').focus()}
+async function enter(){sessionStorage.removeItem('sid');sid='';let s;try{s=await(await fetch('/api/state')).json()}catch(e){$('sub').textContent='Not reachable right now';return}
+ $('name').textContent='UniFi Viewer';$('sub').textContent='';show(s.setup?'setup':'login')}
+$('gf').onsubmit=async e=>{e.preventDefault();if(gate!='login'&&$('nw').value!=$('n2').value)return say('The two passwords are not the same.');$('go').disabled=true;
+ const j=await post(gate=='setup'?'/api/setup':gate=='change'?'/api/password':'/api/login',{pin:$('pin').value.trim(),password:$('pw').value,new:$('nw').value});$('go').disabled=false;
+ if(j.session){sid=sessionStorage.sid=j.session;if(gate!='login')say('Password saved');show('');refresh()}else if(gate!='change')$(gate=='setup'?'pin':'pw').select()};
+$('no').onclick=()=>show('');$('chg').onclick=()=>show('change');$('out').onclick=async()=>{await post('/api/logout');enter()};
+async function refresh(){if(gate=='setup'||gate=='login')return;let s;try{const r=await fetch('/api/status',{headers:{'X-Session':sid}});if(r.status==401)return enter();s=await r.json()}catch(e){$('sub').textContent='Not reachable right now';return}
  $('name').textContent=s.name;const up=s.uptime>3600?Math.floor(s.uptime/3600)+' h':Math.floor(s.uptime/60)+' min';
  $('sub').textContent=[s.connected?'Connected to Protect':s.adopted?'Adopted, not connected':'Not adopted',s.error,'MAC '+s.mac,s.screen,s.cores+' video cores','up '+up,'version '+s.version,s.protect_version&&'Protect sees Viewport '+s.protect_version].filter(Boolean).join(' · ');
  $('where').textContent=s.internal?'Running from the internal drive.':'Running from a USB stick. Installing copies the app, the adoption and the settings to the PC\'s own drive.';
@@ -46,9 +63,9 @@ $('forget').onclick=()=>confirm('Forget the console? You will have to adopt this
 $('up').onclick=async()=>{const f=$('file').files[0];if(!f)return say('Choose viewer.efi first.');$('up').disabled=true;say('Sending');await post('/api/update',f);$('up').disabled=false};
 $('look').onclick=async()=>{const j=await post('/api/drives');if(!j.drives)return;const d=$('drives');d.replaceChildren();
  for(const v of j.drives.filter(x=>!x.running)){const b=el('div');b.append(el('p',v.id+' ('+v.gb+' GB)'));
-  if(v.alongside){const a=el('button','Add next to what is there');a.onclick=()=>post('/api/install',{drive:v.id});b.append(a)}
+  if(v.alongside){const a=el('button','Add next to what is there');a.onclick=()=>confirm('Install next to what is on '+v.id+'?')&&post('/api/install',{drive:v.id});b.append(a)}
   else if(v.room)b.append(el('p','No room next to what is there: '+v.room+' MB free on its boot partition, '+v.need+' MB needed.','dim'));
-  const e=el('button','Erase and install','warn');e.onclick=()=>{const c=prompt('This erases everything on '+v.id+'. Type '+v.id+' to go ahead.');if(c!=null)post('/api/install',{drive:v.id,erase:true,confirm:c.trim()})};b.append(e);d.append(b)}
+  const e=el('button','Erase and install','warn');e.onclick=async()=>{const j=await post('/api/install',{drive:v.id,erase:true});if(!j.need_code)return;const c=prompt('This erases everything on '+v.id+'. To go ahead, type the code now shown on the PC\'s screen.');if(c&&c.trim())post('/api/install',{drive:v.id,erase:true,code:c.trim()})};b.append(e);d.append(b)}
  if(!d.children.length)d.append(el('p','No other drive found.','dim'))};
-refresh();setInterval(refresh,4000);
+if(sid){show('');refresh()}else enter();setInterval(refresh,4000);
 </script></body></html>
